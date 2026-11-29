@@ -124,6 +124,20 @@ archivos abiertos.
   lenguaje que empiezan por lo escrito (`m_` → `m_boton`, `m_editor`, `m_menu`). Se actualiza con cada
   letra; `Tab` / `↓` pasan a la siguiente, `Shift+Tab` / `↑` a la anterior, `Enter` (o clic) la
   inserta y `Esc` la cierra. Se desactiva en Archivo › Preferencias.
+- **Integración con el Explorador de Windows** (Archivo › Preferencias): añade «Abrir con BatCode»
+  al clic derecho de cualquier archivo y «Abrir carpeta con BatCode» al de las carpetas (y al fondo
+  de una carpeta), y pone BatCode en la lista «Abrir con». Se guarda en el Registro solo para tu
+  usuario (sin permisos de administrador) y se quita desmarcando la opción. En Windows 11 aparece
+  en «Mostrar más opciones».
+- **Una sola ventana**: si BatCode ya está abierto, los archivos que abras desde el Explorador (o con
+  `BatCode.exe archivo`) se abren como pestañas en esa ventana, que pasa al frente.
+  `BatCode.exe --new-window` abre otra ventana igualmente.
+- **Texto sin guardar conservado** (como el *hot exit* de Sublime): al cerrar BatCode no pregunta
+  por los cambios; el contenido de las pestañas modificadas y de las «sin título» se guarda en la
+  carpeta de datos de BatCode y se restaura al volver a abrirlo, con el cursor donde estaba. Se
+  guarda también a los 2 s de cada cambio y al apagar Windows, así que sobrevive a un reinicio.
+  Solo se pierde si cierras la pestaña y eliges «No guardar». (Las ventanas sacadas con
+  «Mover a una ventana nueva» siguen preguntando al cerrarlas.)
 - `Ctrl+P`: ir a archivo con búsqueda difusa. `Ctrl+G`: ir a línea.
 - Barra de estado con línea y columna, número de cursores, sangría y lenguaje.
 - Respeta los finales de línea CRLF/LF de cada archivo y guarda de forma atómica.
@@ -323,6 +337,8 @@ src/
   CodeEditor.*             Editor: números de línea, cursores múltiples, sangría, búsqueda
   Minimap.*                Minimapa del editor (vista en miniatura y navegación)
   WordIndex.*              Índice de palabras del proyecto para el autocompletado
+  SingleInstance.*         Una sola ventana: las rutas abiertas después van a la ventana existente
+  ShellIntegration.*       «Abrir con BatCode» en el menú contextual del Explorador de Windows
   FindBar.*                Barra de buscar y reemplazar
   FindInFiles.*            Motor de "Buscar en archivos": recorrido, búsqueda, reemplazo y formato de resultados
   FindInFilesPanel.*       Panel Buscar / Donde / Reemplazar (Ctrl+Shift+F)

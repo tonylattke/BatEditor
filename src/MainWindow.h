@@ -30,6 +30,7 @@ class MainWindow : public QMainWindow
 {
     Q_OBJECT
 public:
+    void saveSession();   // también la llama main() al apagar el sistema
     explicit MainWindow(QWidget *parent = nullptr);
 
     void openPaths(const QStringList &paths);
@@ -85,7 +86,6 @@ private:
     void goToLine();
     void changeFontSize(int delta);
     void showShortcuts();
-    void saveSession();
     void showPreferences();
     void applyEditorSettings(EditorTab *only = nullptr);
     void restartApplication();
@@ -119,6 +119,14 @@ private:
     QString m_rootPath;
     QString m_containerPath;
     int m_untitledCounter = 0;
+
+    // "Hot exit" como Sublime: el texto sin guardar se conserva al cerrar BatCode
+    void saveHotExit();
+    bool restoreHotExit();
+    void scheduleHotExitSave();
+    static QString hotExitDir();
+    class QTimer *m_hotExitTimer = nullptr;
+    bool m_restoringSession = false;
     int m_fontSize = 10;
     int m_indentWidth = 4;
     bool m_wordWrap = false;

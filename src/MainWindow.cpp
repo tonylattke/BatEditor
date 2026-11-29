@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "ShellIntegration.h"
 #include "WordIndex.h"
 
 #include "CodeEditor.h"
@@ -41,6 +42,10 @@
 #include <QSaveFile>
 #include <QStringDecoder>
 #include <QSettings>
+#include <QSet>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QDesktopServices>
@@ -842,6 +847,7 @@ void MainWindow::attachTab(EditorTab *tab)
     tab->editor()->setCompletionSource([this](const QString &prefix) { return m_wordIndex->wordsWithPrefix(prefix); });
     tab->editor()->setWordCompletionEnabled(m_wordCompletion);
     connect(tab->editor(), &CodeEditor::fontSizeStepRequested, this, &MainWindow::changeFontSize);
+    connect(tab->editor()->document(), &QTextDocument::contentsChanged, this, &MainWindow::scheduleHotExitSave);
     connect(tab, &EditorTab::titleChanged, this, [this, tab] {
         updateTabTitle(tab);
         updateWindowTitle();
@@ -1160,6 +1166,7 @@ bool MainWindow::closeTab(int index)
     updateWindowTitle();
     updateStatus();
     syncWatchedFiles();
+    scheduleHotExitSave();   // olvida su texto si se cerró sin guardar
     return true;
 }
 
@@ -1384,6 +1391,7 @@ void MainWindow::saveSession()
     settings.setValue(QStringLiteral("session/files"), files);
     if (auto *t = qobject_cast<EditorTab *>(m_tabs->currentWidget()))
         settings.setValue(QStringLiteral("session/current"), t->filePath());
+    saveHotExit();
 }
 
 void MainWindow::restoreSession()
@@ -1395,18 +1403,27 @@ void MainWindow::restoreSession()
     const QString folder = settings.value(QStringLiteral("session/folder")).toString();
     if (!folder.isEmpty() && QFileInfo(folder).isDir())
         openFolder(folder);
-    for (const QString &f : settings.value(QStringLiteral("session/files")).toStringList())
-        if (QFileInfo::exists(f))
-            openFile(f);
-    const QString current = settings.value(QStringLiteral("session/current")).toString();
-    if (!current.isEmpty() && QFileInfo::exists(current))
-        openFile(current);
+    // Pestañas con su texto sin guardar; si no hay (sesión de una versión anterior), solo los archivos
+    if (!restoreHotExit()) {
+        for (const QString &f : settings.value(QStringLiteral("session/files")).toStringList())
+            if (QFileInfo::exists(f))
+                openFile(f);
+        const QString current = settings.value(QStringLiteral("session/current")).toString();
+        if (!current.isEmpty() && QFileInfo::exists(current))
+            openFile(current);
+    }
     m_git->setCurrentRepository(settings.value(QStringLiteral("session/currentRepository")).toString());
     setMode(ModeSwitch::Mode(settings.value(QStringLiteral("session/mode"), 0).toInt()));
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    // La ventana principal no pregunta: el texto sin guardar se conserva para la próxima vez
+    if (!m_detached) {
+        saveSession();
+        event->accept();
+        return;
+    }
     for (int i = 0; i < m_tabs->count(); ++i) {
         EditorTab *t = tabAt(i);
         if (t && !maybeSave(t)) {
@@ -1465,6 +1482,7 @@ void MainWindow::showPreferences()
     current.minimap = m_showMinimap;
     current.autoClose = m_autoClose;
     current.wordCompletion = m_wordCompletion;
+    current.shellIntegration = ShellIntegration::isRegistered();
     current.pullCommand = settings.value(QStringLiteral("git/pullCommand"), QStringLiteral("pull")).toString();
     current.pushCommand = settings.value(QStringLiteral("git/pushCommand"), QStringLiteral("push")).toString();
 
@@ -1491,6 +1509,15 @@ void MainWindow::showPreferences()
     settings.setValue(QStringLiteral("git/pullCommand"), v.pullCommand);
     settings.setValue(QStringLiteral("git/pushCommand"), v.pushCommand);
     m_git->refreshCurrent(); // actualiza los textos de ayuda de los botones Pull/Push
+    if (ShellIntegration::isSupported() && v.shellIntegration != current.shellIntegration) {
+        QString error;
+        if (ShellIntegration::setRegistered(v.shellIntegration, &error))
+            statusBar()->showMessage(v.shellIntegration ? tr("«Abrir con BatCode» añadido al Explorador")
+                                                        : tr("«Abrir con BatCode» quitado del Explorador"),
+                                     4000);
+        else
+            QMessageBox::warning(this, tr("Explorador de Windows"), error);
+    }
 
     if (v.language != current.language) {
         I18n::setLanguage(v.language);
@@ -2237,4 +2264,144 @@ void MainWindow::dropIntoFolder(const QStringList &sources, const QString &targe
                                  3000);
         m_git->refreshRepositoryContaining(targetDir);
     }
+}
+
+// ---------------------------------------------------------------------------
+// "Hot exit": al cerrar BatCode no se pregunta por los cambios sin guardar; el
+// texto de cada pestaña modificada (y de las "sin título" con contenido) se
+// guarda en la carpeta de datos de la aplicación y se restaura al abrir.
+// También se guarda poco después de cada cambio, por si el equipo se apaga.
+// Solo se pierde si se cierra la pestaña y se elige "No guardar".
+// ---------------------------------------------------------------------------
+QString MainWindow::hotExitDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/hot_exit");
+}
+
+void MainWindow::scheduleHotExitSave()
+{
+    if (m_detached || m_restoringSession)
+        return;
+    if (!m_hotExitTimer) {
+        m_hotExitTimer = new QTimer(this);
+        m_hotExitTimer->setSingleShot(true);
+        m_hotExitTimer->setInterval(2000);
+        connect(m_hotExitTimer, &QTimer::timeout, this, &MainWindow::saveHotExit);
+    }
+    m_hotExitTimer->start();
+}
+
+void MainWindow::saveHotExit()
+{
+    if (m_detached || m_restoringSession)
+        return;
+    if (m_hotExitTimer)
+        m_hotExitTimer->stop();
+    const QDir dir(hotExitDir());
+    QDir().mkpath(dir.absolutePath());
+
+    QJsonArray tabs;
+    QSet<QString> buffers;
+    int current = -1;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        EditorTab *t = tabAt(i);
+        if (!t || t->kind() != EditorTab::Kind::File)
+            continue;
+        const bool hasText = !t->editor()->document()->isEmpty();
+        if (t->isUntitled() && !hasText)
+            continue;   // pestaña nueva vacía: nada que conservar
+        QJsonObject entry;
+        entry.insert(QStringLiteral("path"), t->filePath());
+        entry.insert(QStringLiteral("untitled"), t->untitledIndex());
+        const QTextCursor c = t->editor()->textCursor();
+        entry.insert(QStringLiteral("anchor"), c.anchor());
+        entry.insert(QStringLiteral("position"), c.position());
+        if (t->isModified() || t->isUntitled()) {
+            const QString name = QStringLiteral("buffer-%1.txt").arg(tabs.size());
+            QSaveFile file(dir.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) {
+                file.write(t->editor()->toPlainText().toUtf8());
+                if (file.commit()) {
+                    entry.insert(QStringLiteral("buffer"), name);
+                    buffers.insert(name);
+                }
+            }
+        }
+        if (t == m_tabs->currentWidget())
+            current = int(tabs.size());
+        tabs.append(entry);
+    }
+    QJsonObject session;
+    session.insert(QStringLiteral("tabs"), tabs);
+    session.insert(QStringLiteral("current"), current);
+    QSaveFile manifest(dir.filePath(QStringLiteral("session.json")));
+    if (manifest.open(QIODevice::WriteOnly)) {
+        manifest.write(QJsonDocument(session).toJson());
+        manifest.commit();
+    }
+    // Los textos que ya no pertenecen a ninguna pestaña (cerrada con "No guardar") se borran
+    for (const QString &name : dir.entryList({QStringLiteral("buffer-*.txt")}, QDir::Files))
+        if (!buffers.contains(name))
+            QFile::remove(dir.filePath(name));
+}
+
+bool MainWindow::restoreHotExit()
+{
+    const QDir dir(hotExitDir());
+    QFile manifest(dir.filePath(QStringLiteral("session.json")));
+    if (!manifest.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject session = QJsonDocument::fromJson(manifest.readAll()).object();
+    manifest.close();
+    if (!session.contains(QStringLiteral("tabs")))
+        return false;
+
+    m_restoringSession = true;
+    QList<EditorTab *> restored;
+    for (const QJsonValue &value : session.value(QStringLiteral("tabs")).toArray()) {
+        const QJsonObject entry = value.toObject();
+        const QString path = entry.value(QStringLiteral("path")).toString();
+        const QString bufferName = entry.value(QStringLiteral("buffer")).toString();
+        QString buffer;
+        bool hasBuffer = false;
+        if (!bufferName.isEmpty()) {
+            QFile file(dir.filePath(bufferName));
+            if (file.open(QIODevice::ReadOnly)) {
+                buffer = QString::fromUtf8(file.readAll());
+                hasBuffer = true;
+            }
+        }
+        EditorTab *tab = nullptr;
+        if (!path.isEmpty() && QFileInfo::exists(path) && openFile(path)) {
+            tab = currentTab();
+        } else if (hasBuffer) {
+            // Sin título, o un archivo que ya no existe: se recupera su texto en una pestaña
+            tab = newTab();
+            if (path.isEmpty())
+                tab->setUntitledIndex(entry.value(QStringLiteral("untitled")).toInt(1));
+            else
+                tab->setFilePath(path);
+        }
+        if (!tab)
+            continue;
+        if (hasBuffer) {
+            tab->editor()->setPlainText(buffer);
+            tab->editor()->document()->setModified(true);
+        }
+        QTextCursor c = tab->editor()->textCursor();
+        const int length = tab->editor()->document()->characterCount() - 1;
+        c.setPosition(qBound(0, entry.value(QStringLiteral("anchor")).toInt(), length));
+        c.setPosition(qBound(0, entry.value(QStringLiteral("position")).toInt(), length), QTextCursor::KeepAnchor);
+        tab->editor()->setTextCursor(c);
+        tab->editor()->centerCursor();
+        updateTabTitle(tab);
+        restored << tab;
+    }
+    for (EditorTab *t : std::as_const(restored))
+        m_untitledCounter = qMax(m_untitledCounter, t->untitledIndex());
+    const int current = session.value(QStringLiteral("current")).toInt(-1);
+    if (current >= 0 && current < restored.size())
+        m_tabs->setCurrentWidget(restored.at(current));
+    m_restoringSession = false;
+    return true;
 }

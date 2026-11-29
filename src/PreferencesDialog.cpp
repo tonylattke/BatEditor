@@ -1,4 +1,5 @@
 #include "PreferencesDialog.h"
+#include "ShellIntegration.h"
 
 #include "Theme.h"
 
@@ -79,6 +80,13 @@ PreferencesDialog::PreferencesDialog(const Values &values, QWidget *parent)
     editor->addRow(QString(), m_minimap);
     editor->addRow(QString(), m_autoClose);
     editor->addRow(QString(), m_wordCompletion);
+    if (ShellIntegration::isSupported()) {
+        m_shellIntegration = new QCheckBox(tr("Mostrar «Abrir con BatCode» en el menú contextual del Explorador"), editorBox);
+        m_shellIntegration->setToolTip(tr("Añade BatCode al clic derecho de archivos y carpetas y a «Abrir con» "
+                                          "(solo para tu usuario; no necesita permisos de administrador)."));
+        m_shellIntegration->setChecked(values.shellIntegration);
+        editor->addRow(QString(), m_shellIntegration);
+    }
 
     // --- Git ---
     QFormLayout *git = nullptr;
@@ -118,6 +126,7 @@ PreferencesDialog::Values PreferencesDialog::values() const
     v.minimap = m_minimap->isChecked();
     v.autoClose = m_autoClose->isChecked();
     v.wordCompletion = m_wordCompletion->isChecked();
+    v.shellIntegration = m_shellIntegration && m_shellIntegration->isChecked();
     v.pullCommand = m_pull->currentData().toString();
     v.pushCommand = m_push->currentData().toString();
     return v;

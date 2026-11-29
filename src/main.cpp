@@ -1,6 +1,8 @@
 #include "I18n.h"
 #include "MainWindow.h"
 #include "RebaseHelper.h"
+#include "ShellIntegration.h"
+#include "SingleInstance.h"
 #include "Theme.h"
 
 #include <QApplication>
@@ -30,7 +32,17 @@ int main(int argc, char *argv[])
     parser.addPositionalArgument(QCoreApplication::translate("main", "rutas"),
                                  QCoreApplication::translate("main", "Archivos o carpeta a abrir."),
                                  QStringLiteral("[rutas...]"));
+    const QCommandLineOption newWindow(QStringLiteral("new-window"),
+                                       QCoreApplication::translate("main", "Abrir una ventana nueva aunque ya haya otra."));
+    parser.addOption(newWindow);
     parser.process(app);
+
+    // Si ya hay una ventana de BatCode, las rutas se abren en ella (como en Sublime)
+    const QStringList paths = parser.positionalArguments();
+    SingleInstance instance;
+    if (!parser.isSet(newWindow) && !instance.start(paths))
+        return 0;
+    ShellIntegration::refreshIfRegistered();   // si se movió el ejecutable, el menú del Explorador lo sigue
 
     Theme::apply(app);
 
@@ -38,7 +50,16 @@ int main(int argc, char *argv[])
     // La ventana se muestra antes de abrir nada: si una ruta falla, el aviso
     // aparece sobre ella en lugar de quedar como un diálogo suelto
     window.show();
-    const QStringList paths = parser.positionalArguments();
+    QObject::connect(&instance, &SingleInstance::openRequested, &window, [&window](const QStringList &requested) {
+        if (!requested.isEmpty())
+            window.openPaths(requested);
+        if (window.isMinimized())
+            window.showNormal();
+        window.raise();
+        window.activateWindow();
+    });
+    // Al apagar o reiniciar Windows se guarda la sesión (con el texto sin guardar)
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &window, [&window] { window.saveSession(); });
     if (paths.isEmpty())
         window.restoreSession();
     else

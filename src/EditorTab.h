@@ -53,6 +53,7 @@ public:
     bool isPreviewing() const { return m_previewing; }
     void setPreviewing(bool previewing);
     void setUntitledIndex(int index) { m_untitledIndex = index; }
+    int untitledIndex() const { return m_untitledIndex; }
 
     // Diff
     void setDiff(const QString &title, const QString &diffText);

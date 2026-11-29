@@ -75,6 +75,8 @@ set(BATCODE_SOURCES
     src/CodeEditor.h           src/CodeEditor.cpp
     src/Minimap.h              src/Minimap.cpp
     src/WordIndex.h            src/WordIndex.cpp
+    src/SingleInstance.h       src/SingleInstance.cpp
+    src/ShellIntegration.h     src/ShellIntegration.cpp
     src/EditorTab.h            src/EditorTab.cpp
     src/FindBar.h              src/FindBar.cpp
     src/QuickOpenDialog.h      src/QuickOpenDialog.cpp

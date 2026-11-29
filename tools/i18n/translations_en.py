@@ -645,6 +645,16 @@ EN = {
     'Cambiar de modo (Editor / Git)': 'Switch Mode (Editor / Git)',
     'Cerrar automáticamente paréntesis, comillas y etiquetas': 'Auto-close brackets, quotes and tags',
     'Sugerir palabras del proyecto al escribir': 'Suggest project words while typing',
+    'Abrir con BatCode': 'Open with BatCode',
+    'Abrir carpeta con BatCode': 'Open folder with BatCode',
+    'No se pudo escribir en el Registro de Windows.': 'Could not write to the Windows Registry.',
+    'Solo disponible en Windows.': 'Only available on Windows.',
+    'Mostrar «Abrir con BatCode» en el menú contextual del Explorador': 'Show "Open with BatCode" in the File Explorer context menu',
+    'Añade BatCode al clic derecho de archivos y carpetas y a «Abrir con» (solo para tu usuario; no necesita permisos de administrador).': 'Adds BatCode to the right-click menu of files and folders and to "Open with" (only for your user; no administrator rights needed).',
+    '«Abrir con BatCode» añadido al Explorador': '"Open with BatCode" added to File Explorer',
+    '«Abrir con BatCode» quitado del Explorador': '"Open with BatCode" removed from File Explorer',
+    'Explorador de Windows': 'File Explorer',
+    'Abrir una ventana nueva aunque ya haya otra.': 'Open a new window even if one is already open.',
 }
 
 # Tabla de atajos (HTML): se traduce por frases

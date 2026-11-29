@@ -22,6 +22,7 @@ public:
         bool minimap = true;
         bool autoClose = true;
         bool wordCompletion = true;
+        bool shellIntegration = false;   // «Abrir con BatCode» en el Explorador (Windows)
         QString pullCommand = QStringLiteral("pull");
         QString pushCommand = QStringLiteral("push");
     };
@@ -38,6 +39,7 @@ private:
     QCheckBox *m_minimap;
     QCheckBox *m_autoClose;
     QCheckBox *m_wordCompletion;
+    QCheckBox *m_shellIntegration = nullptr;
     QComboBox *m_pull;
     QComboBox *m_push;
 };
