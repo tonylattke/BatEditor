@@ -30,7 +30,10 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QFile>
+#include <QFontMetrics>
 #include <QInputDialog>
+#include <QLayout>
+#include <QResizeEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
@@ -85,6 +88,62 @@ QAction *addMenuAction(QMenu *menu, const QString &text, const QKeySequence &sho
     QObject::connect(action, &QAction::triggered, context, std::forward<Func>(func));
     return action;
 }
+
+// Contenedor de la esquina de la barra de menús (botón Chat + interruptor Editor | Git).
+// QMenuBar solo recoloca sus widgets de esquina al redimensionarse o al mostrar/ocultar
+// el propio contenedor: si cambia su tamaño ideal (se oculta el botón Chat en modo Git,
+// cambia la escala de pantalla o la fuente) se quedaba con la geometría vieja y los
+// botones aparecían recortados o desplazados. Aquí se fuerza la recolocación.
+class MenuCornerWidget : public QWidget
+{
+public:
+    using QWidget::QWidget;
+
+protected:
+    bool event(QEvent *e) override
+    {
+        const bool result = QWidget::event(e);
+        switch (e->type()) {
+        case QEvent::FontChange:
+        case QEvent::StyleChange:
+        case QEvent::ScreenChangeInternal:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        case QEvent::DevicePixelRatioChange:
+#endif
+            updateButtonHeights();
+            [[fallthrough]];
+        case QEvent::LayoutRequest:
+            QTimer::singleShot(0, this, [this] { relayoutMenuBar(); });
+            break;
+        default:
+            break;
+        }
+        return result;
+    }
+
+private:
+    // Altura de los botones según la fuente actual (cambia con la escala de cada monitor)
+    void updateButtonHeights()
+    {
+        const auto buttons = findChildren<QToolButton *>();
+        for (QToolButton *b : buttons)
+            b->setFixedHeight(QFontMetrics(b->font()).height() + 10);
+    }
+
+    void relayoutMenuBar()
+    {
+        auto *bar = qobject_cast<QMenuBar *>(parentWidget());
+        if (!bar || !isVisible())
+            return;
+        if (QLayout *l = layout())
+            l->activate();
+        if (width() == qMin(sizeHint().width(), bar->width()))
+            return;
+        // QMenuBar recalcula la posición de menús y esquinas en su resizeEvent
+        QResizeEvent ev(bar->size(), bar->size());
+        QCoreApplication::sendEvent(bar, &ev);
+    }
+};
 
 // Ventana semitransparente que sigue al cursor mientras se saca una pestaña:
 // muestra cómo quedará la ventana nueva (título y contenido de la pestaña).
@@ -329,7 +388,7 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->setSizeGripEnabled(false);
 
     // Esquina superior derecha de la barra de menús: botón Chat (solo en modo Editor) e interruptor de modo
-    auto *corner = new QWidget(this);
+    auto *corner = new MenuCornerWidget(this);
     auto *cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setContentsMargins(0, 0, 0, 0);
     cornerLayout->setSpacing(8);
