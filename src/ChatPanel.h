@@ -71,6 +71,15 @@ protected:
 private:
     void buildUi();
     void sendCurrent();
+    // Archivos e imágenes adjuntos al próximo mensaje
+    void addAttachment(const QString &path);
+    void addAttachments(const QStringList &paths);
+    void removeAttachment(const QString &path);
+    void clearAttachments();
+    void rebuildAttachmentBar();
+    void chooseAttachments();
+    bool pasteImageFromClipboard();
+    QString attachmentsDir() const;
     QString contextBlock(QString *chip) const;
     ClaudeSession::Options sessionOptions() const;
     void updateModeButton();
@@ -126,6 +135,9 @@ private:
     QToolButton *m_modelButton = nullptr;
     QToolButton *m_contextButton = nullptr;
     QToolButton *m_attachButton = nullptr;
+    QToolButton *m_fileButton = nullptr;     // 📎 adjuntar archivos o imágenes
+    QWidget *m_attachBar = nullptr;          // adjuntos pendientes (con ✕ para quitarlos)
+    QStringList m_attachments;               // rutas absolutas
     QToolButton *m_sendButton = nullptr;
     QLabel *m_contextChip = nullptr;
     QLabel *m_busyLabel = nullptr;

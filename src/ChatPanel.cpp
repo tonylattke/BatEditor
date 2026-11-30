@@ -44,6 +44,13 @@
 #include <QToolButton>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QDateTime>
+#include <QUrl>
+#include <QPixmap>
+#include <QMimeData>
+#include <QImage>
+#include <QDropEvent>
+#include <QBuffer>
 
 #include <cmath>
 
@@ -474,11 +481,18 @@ void ChatView::buildUi()
     m_contextChip->setObjectName(QStringLiteral("chatChip"));
     m_contextChip->hide();
     cl->addWidget(m_contextChip, 0, Qt::AlignLeft);
+    m_attachBar = new QWidget(composer);
+    auto *attachLayout = new QHBoxLayout(m_attachBar);
+    attachLayout->setContentsMargins(0, 0, 0, 0);
+    attachLayout->setSpacing(4);
+    m_attachBar->hide();
+    cl->addWidget(m_attachBar);
     m_input = new QPlainTextEdit(composer);
     m_input->setObjectName(QStringLiteral("chatInput"));
     m_input->setPlaceholderText(tr("Pregunta, pide cambios o planifica… (Enter envía, Mayús+Enter nueva línea)"));
     m_input->setTabChangesFocus(true);
     m_input->installEventFilter(this);
+    m_input->viewport()->installEventFilter(this);   // soltar archivos = adjuntarlos
     auto fitInput = [this] {
         const int lines = qBound(2, int(m_input->document()->size().height()), 10);
         m_input->setFixedHeight(lines * m_input->fontMetrics().lineSpacing() + 12);
@@ -544,6 +558,10 @@ void ChatView::buildUi()
         m_input->setFocus();
     });
 
+    m_fileButton = pill(QStringLiteral("📎"));
+    m_fileButton->setToolTip(tr("Adjuntar archivos o imágenes (también puedes pegar una imagen con Ctrl+V o arrastrar archivos)"));
+    connect(m_fileButton, &QToolButton::clicked, this, &ChatView::chooseAttachments);
+
     m_contextButton = pill(QStringLiteral("◎"));
     m_contextButton->setCheckable(true);
     m_contextButton->setChecked(m_autoContext);
@@ -568,6 +586,7 @@ void ChatView::buildUi()
     row->addWidget(m_modelButton);
     row->addStretch(1);
     row->addWidget(m_busyLabel);
+    row->addWidget(m_fileButton);
     row->addWidget(m_attachButton);
     row->addWidget(m_contextButton);
     row->addWidget(m_sendButton);
@@ -595,10 +614,218 @@ void ChatView::buildUi()
     refreshContextChip();
 }
 
+// --- Adjuntos ----------------------------------------------------------------
+// Las imágenes se envían a Claude como imagen (base64); los archivos de texto
+// pequeños, con su contenido en el mensaje; el resto, por su ruta (Claude
+// puede leerlos con la herramienta Read).
+namespace {
+constexpr qint64 kMaxInlineText = 256 * 1024;
+constexpr qint64 kMaxImageBytes = 3700 * 1024;   // la API admite ~5 MB en base64
+constexpr int kMaxImageSide = 1568;
+
+bool isImageFile(const QString &path)
+{
+    static const QStringList ext = {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                                    QStringLiteral("gif"), QStringLiteral("webp"), QStringLiteral("bmp")};
+    return ext.contains(QFileInfo(path).suffix().toLower());
+}
+
+// Bloque de imagen para la API; si es muy grande o de un formato no admitido, se reescala/convierte
+QJsonObject imageBlock(const QString &path, QString *error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = file.errorString();
+        return {};
+    }
+    QByteArray data = file.readAll();
+    const QString ext = QFileInfo(path).suffix().toLower();
+    QString mediaType = ext == QLatin1String("png")   ? QStringLiteral("image/png")
+                        : ext == QLatin1String("gif")  ? QStringLiteral("image/gif")
+                        : ext == QLatin1String("webp") ? QStringLiteral("image/webp")
+                        : (ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")) ? QStringLiteral("image/jpeg")
+                                                                                         : QString();
+    QImage image;
+    image.loadFromData(data);
+    if (image.isNull() && mediaType.isEmpty()) {
+        *error = QCoreApplication::translate("ChatView", "no es una imagen válida");
+        return {};
+    }
+    const bool tooBig = data.size() > kMaxImageBytes || image.width() > kMaxImageSide || image.height() > kMaxImageSide;
+    if (!image.isNull() && (tooBig || mediaType.isEmpty())) {
+        if (image.width() > kMaxImageSide || image.height() > kMaxImageSide)
+            image = image.scaled(kMaxImageSide, kMaxImageSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QBuffer buffer(&data);
+        data.clear();
+        buffer.open(QIODevice::WriteOnly);
+        if (image.hasAlphaChannel()) {
+            image.save(&buffer, "PNG");
+            mediaType = QStringLiteral("image/png");
+        }
+        if (!image.hasAlphaChannel() || data.size() > kMaxImageBytes) {
+            data.clear();
+            buffer.seek(0);
+            image.convertToFormat(QImage::Format_RGB32).save(&buffer, "JPEG", 85);
+            mediaType = QStringLiteral("image/jpeg");
+        }
+    }
+    return QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                       {QStringLiteral("source"), QJsonObject{{QStringLiteral("type"), QStringLiteral("base64")},
+                                                              {QStringLiteral("media_type"), mediaType},
+                                                              {QStringLiteral("data"), QString::fromLatin1(data.toBase64())}}}};
+}
+
+// Contenido de un archivo de texto adjunto, o vacío si es binario o grande
+QString inlineTextFile(const QString &path)
+{
+    QFile file(path);
+    if (file.size() > kMaxInlineText || !file.open(QIODevice::ReadOnly))
+        return QString();
+    const QByteArray data = file.readAll();
+    if (data.left(8000).contains('\0'))
+        return QString();
+    return QString::fromUtf8(data);
+}
+} // namespace
+
+QString ChatView::attachmentsDir() const
+{
+    return m_env.storageDir + QStringLiteral("/attachments");
+}
+
+void ChatView::addAttachment(const QString &path)
+{
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    if (!QFileInfo(absolute).isFile() || m_attachments.contains(absolute))
+        return;
+    m_attachments << absolute;
+    rebuildAttachmentBar();
+}
+
+void ChatView::addAttachments(const QStringList &paths)
+{
+    for (const QString &p : paths)
+        addAttachment(p);
+    m_input->setFocus();
+}
+
+void ChatView::removeAttachment(const QString &path)
+{
+    m_attachments.removeAll(path);
+    rebuildAttachmentBar();
+}
+
+void ChatView::clearAttachments()
+{
+    m_attachments.clear();
+    rebuildAttachmentBar();
+}
+
+void ChatView::chooseAttachments()
+{
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, tr("Adjuntar archivos o imágenes"), m_env.projectRoot,
+        tr("Todos los archivos (*);;Imágenes (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
+    addAttachments(files);
+}
+
+// Ctrl+V con una imagen en el portapapeles (captura de pantalla): se guarda como PNG y se adjunta
+bool ChatView::pasteImageFromClipboard()
+{
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    if (!mime)
+        return false;
+    if (mime->hasUrls()) {
+        QStringList files;
+        for (const QUrl &url : mime->urls())
+            if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile())
+                files << url.toLocalFile();
+        if (!files.isEmpty()) {
+            addAttachments(files);
+            return true;
+        }
+    }
+    if (!mime->hasImage())
+        return false;
+    const QImage image = qvariant_cast<QImage>(mime->imageData());
+    if (image.isNull())
+        return false;
+    QDir().mkpath(attachmentsDir());
+    const QString path = QStringLiteral("%1/imagen-%2.png")
+                             .arg(attachmentsDir(), QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
+    if (!image.save(path, "PNG"))
+        return false;
+    addAttachment(path);
+    return true;
+}
+
+void ChatView::rebuildAttachmentBar()
+{
+    QLayout *layout = m_attachBar->layout();
+    while (QLayoutItem *item = layout->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    for (const QString &path : std::as_const(m_attachments)) {
+        auto *chip = new QFrame(m_attachBar);
+        chip->setObjectName(QStringLiteral("chatAttach"));
+        chip->setToolTip(QDir::toNativeSeparators(path));
+        auto *cl = new QHBoxLayout(chip);
+        cl->setContentsMargins(4, 2, 2, 2);
+        cl->setSpacing(4);
+        auto *icon = new QLabel(chip);
+        if (isImageFile(path)) {
+            const QPixmap pix(path);
+            if (!pix.isNull())
+                icon->setPixmap(pix.scaled(36, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            else
+                icon->setText(QStringLiteral("🖼"));
+        } else {
+            icon->setText(QStringLiteral("📄"));
+        }
+        cl->addWidget(icon);
+        auto *name = new QLabel(chip);
+        name->setObjectName(QStringLiteral("chatMuted"));
+        name->setText(name->fontMetrics().elidedText(QFileInfo(path).fileName(), Qt::ElideMiddle, 160));
+        cl->addWidget(name);
+        auto *remove = new QToolButton(chip);
+        remove->setObjectName(QStringLiteral("chatPill"));
+        remove->setText(QStringLiteral("✕"));
+        remove->setToolTip(tr("Quitar adjunto"));
+        remove->setCursor(Qt::PointingHandCursor);
+        connect(remove, &QToolButton::clicked, this, [this, path] { removeAttachment(path); });
+        cl->addWidget(remove);
+        static_cast<QHBoxLayout *>(layout)->addWidget(chip);
+    }
+    static_cast<QHBoxLayout *>(layout)->addStretch(1);
+    m_attachBar->setVisible(!m_attachments.isEmpty());
+}
+
 bool ChatView::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_input->viewport()
+        && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop)) {
+        auto *de = static_cast<QDropEvent *>(event);
+        bool files = false;
+        if (de->mimeData()->hasUrls())
+            for (const QUrl &url : de->mimeData()->urls())
+                files = files || url.isLocalFile();
+        if (files) {
+            de->acceptProposedAction();
+            if (event->type() == QEvent::Drop) {
+                QStringList paths;
+                for (const QUrl &url : de->mimeData()->urls())
+                    if (url.isLocalFile())
+                        paths << url.toLocalFile();
+                addAttachments(paths);
+            }
+            return true;
+        }
+    }
     if (watched == m_input && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->matches(QKeySequence::Paste) && pasteImageFromClipboard())
+            return true;
         if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) && !(ke->modifiers() & Qt::ShiftModifier)) {
             if (!m_session->isBusy())
                 sendCurrent();
@@ -853,9 +1080,11 @@ ClaudeSession::Options ChatView::sessionOptions() const
 
 void ChatView::sendCurrent()
 {
-    const QString text = m_input->toPlainText().trimmed();
-    if (text.isEmpty() || m_session->isBusy())
+    QString text = m_input->toPlainText().trimmed();
+    if ((text.isEmpty() && m_attachments.isEmpty()) || m_session->isBusy())
         return;
+    if (text.isEmpty())
+        text = tr("Mira los archivos adjuntos.");
     if (ClaudeCli::executable().isEmpty()) {
         addItem(QJsonObject{{QStringLiteral("kind"), QStringLiteral("error")},
                             {QStringLiteral("text"), tr("Claude Code no está instalado. Usa «Instalar Claude Code» en el aviso de arriba o ejecuta build.sh / build.bat.")}},
@@ -865,8 +1094,41 @@ void ChatView::sendCurrent()
     }
     QString chip;
     const QString ctx = m_autoContext ? contextBlock(&chip) : QString();
+    // Adjuntos: imágenes como bloques de imagen; texto pequeño en el mensaje; el resto por ruta
+    QJsonArray blocks;
+    QJsonArray attachedItems;
+    QString attachedText;
+    QStringList failed;
+    for (const QString &path : std::as_const(m_attachments)) {
+        const bool image = isImageFile(path);
+        attachedItems.append(QJsonObject{{QStringLiteral("path"), path}, {QStringLiteral("image"), image}});
+        if (image) {
+            QString error;
+            const QJsonObject block = imageBlock(path, &error);
+            if (block.isEmpty())
+                failed << QStringLiteral("%1 (%2)").arg(QFileInfo(path).fileName(), error);
+            else
+                blocks.append(block);
+            continue;
+        }
+        const QString content = inlineTextFile(path);
+        if (!content.isNull())
+            attachedText += QStringLiteral("<archivo_adjunto ruta=\"%1\">\n%2\n</archivo_adjunto>\n\n")
+                                .arg(QDir::toNativeSeparators(path), content);
+        else
+            attachedText += QStringLiteral("Archivo adjunto (binario o grande; léelo con la herramienta Read si lo necesitas): %1\n\n")
+                                .arg(QDir::toNativeSeparators(path));
+    }
+    if (!failed.isEmpty())
+        addItem(QJsonObject{{QStringLiteral("kind"), QStringLiteral("error")},
+                            {QStringLiteral("text"), tr("No se pudieron adjuntar: %1").arg(failed.join(QStringLiteral(", ")))}},
+                false);
+    clearAttachments();
     m_input->clear();
-    addItem(QJsonObject{{QStringLiteral("kind"), QStringLiteral("user")}, {QStringLiteral("text"), text}, {QStringLiteral("chip"), chip}});
+    QJsonObject userItem{{QStringLiteral("kind"), QStringLiteral("user")}, {QStringLiteral("text"), text}, {QStringLiteral("chip"), chip}};
+    if (!attachedItems.isEmpty())
+        userItem.insert(QStringLiteral("attachments"), attachedItems);
+    addItem(userItem);
     if (!m_customTitle && m_items.size() <= 1) {
         QString t = text.simplified();
         if (t.size() > 40)
@@ -877,7 +1139,10 @@ void ChatView::sendCurrent()
     m_editedFiles.clear();
     m_turnStart = QDateTime::currentMSecsSinceEpoch();
     m_session->setOptions(sessionOptions());
-    m_session->send(ctx.isEmpty() ? text : ctx + QStringLiteral("\n\n") + text);
+    QString prompt = ctx.isEmpty() ? text : ctx + QStringLiteral("\n\n") + text;
+    if (!attachedText.isEmpty())
+        prompt = attachedText + prompt;
+    m_session->send(prompt, blocks);
     scrollToBottomSoon(true);
     save();
 }
@@ -928,6 +1193,29 @@ QWidget *ChatView::createItemWidget(const QJsonObject &item)
         const QString chip = item.value(QStringLiteral("chip")).toString();
         if (!chip.isEmpty())
             l->addWidget(mutedLabel(QStringLiteral("📎 ") + chip, frame));
+        const QJsonArray attachments = item.value(QStringLiteral("attachments")).toArray();
+        if (!attachments.isEmpty()) {
+            auto *strip = new QWidget(frame);
+            auto *sl = new QHBoxLayout(strip);
+            sl->setContentsMargins(0, 2, 0, 0);
+            sl->setSpacing(6);
+            for (const QJsonValue &v : attachments) {
+                const QString path = v.toObject().value(QStringLiteral("path")).toString();
+                auto *label = new QLabel(strip);
+                label->setToolTip(QDir::toNativeSeparators(path));
+                const QPixmap pix = v.toObject().value(QStringLiteral("image")).toBool() ? QPixmap(path) : QPixmap();
+                if (!pix.isNull()) {
+                    label->setPixmap(pix.scaled(72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                } else {
+                    label->setObjectName(QStringLiteral("chatChip"));
+                    label->setText((v.toObject().value(QStringLiteral("image")).toBool() ? QStringLiteral("🖼 ") : QStringLiteral("📄 "))
+                                   + QFileInfo(path).fileName());
+                }
+                sl->addWidget(label);
+            }
+            sl->addStretch(1);
+            l->addWidget(strip);
+        }
         return frame;
     }
     if (kind == QLatin1String("assistant")) {
@@ -1558,6 +1846,7 @@ ChatPanel::ChatPanel(McpEditorHost *host, QWidget *parent)
         "QPushButton#chatToolHeader:hover { color:%5; }"
         "QLabel#chatMuted { color:%7; }"
         "QLabel#chatChip { color:%7; background:%6; border-radius:4px; padding:1px 6px; }"
+        "QFrame#chatAttach { background:%6; border:1px solid %3; border-radius:6px; }"
         "QToolButton#chatPill { border:none; color:%7; padding:2px 6px; border-radius:4px; }"
         "QToolButton#chatPill:hover, QToolButton#chatPill:checked { color:%5; background:%6; }"
         "QToolButton#chatPill::menu-indicator { image:none; }"

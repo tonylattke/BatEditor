@@ -211,7 +211,7 @@ void ClaudeSession::stop()
     stopProcess();
 }
 
-bool ClaudeSession::send(const QString &text)
+bool ClaudeSession::send(const QString &text, const QJsonArray &attachments)
 {
     if (m_busy)
         return false;
@@ -225,13 +225,14 @@ bool ClaudeSession::send(const QString &text)
             switchMode(m_options.mode);
     }
     m_unsentMessage = text;
+    m_unsentAttachments = attachments;
     m_startAttempts = 0;
     setBusy(true);
     if (!isRunning() && !start())
         return false;
-    const QJsonObject message{{QStringLiteral("role"), QStringLiteral("user")},
-                              {QStringLiteral("content"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
-                                                                                 {QStringLiteral("text"), text}}}}};
+    QJsonArray content = attachments;
+    content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}});
+    const QJsonObject message{{QStringLiteral("role"), QStringLiteral("user")}, {QStringLiteral("content"), content}};
     write(QJsonObject{{QStringLiteral("type"), QStringLiteral("user")},
                       {QStringLiteral("message"), message},
                       {QStringLiteral("parent_tool_use_id"), QJsonValue::Null},
@@ -340,6 +341,7 @@ void ClaudeSession::handleLine(const QByteArray &line)
     if (!m_gotOutput) {
         m_gotOutput = true;
         m_unsentMessage.clear();
+        m_unsentAttachments = QJsonArray();
     }
     const QJsonObject obj = doc.object();
     const QString type = obj.value(QStringLiteral("type")).toString();
@@ -483,10 +485,11 @@ void ClaudeSession::processFinished(int code)
         if (retry) {
             ++m_startAttempts;
             const QString text = m_unsentMessage;
+            const QJsonArray attachments = m_unsentAttachments;
             setBusy(false);
             const int attempts = m_startAttempts;
-            QTimer::singleShot(0, this, [this, text, attempts] {
-                send(text);
+            QTimer::singleShot(0, this, [this, text, attachments, attempts] {
+                send(text, attachments);
                 m_startAttempts = attempts;
             });
             return;

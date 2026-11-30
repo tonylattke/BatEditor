@@ -325,6 +325,13 @@ instrucciones para usar las herramientas de BatCode (ver
 Cambiar de modelo, esfuerzo o modo con el chat parado no pierde la conversación: el proceso se
 relanza con `--resume`.
 
+**Adjuntos** (botón 📎 de la caja de entrada): añade archivos o imágenes al próximo mensaje.
+También se puede **pegar una imagen** con `Ctrl+V` (p. ej. una captura de pantalla) o **arrastrar
+archivos** a la caja. Los adjuntos aparecen sobre la caja con su miniatura y una ✕ para quitarlos
+antes de enviar, y luego se ven en el mensaje. Las imágenes se envían a Claude como imagen (las muy
+grandes se reducen a 1568 px); los archivos de texto pequeños (hasta 256 KB) van con su contenido, y
+el resto por su ruta para que Claude los lea si los necesita.
+
 **Contexto automático** (botón ◎, activo por defecto): cada mensaje lleva la ruta del archivo
 activo, la línea del cursor y la **selección con sus líneas**, como en Cursor. Encima de la caja se
 ve qué se enviará (📎 `MainWindow.cpp:120-140`).

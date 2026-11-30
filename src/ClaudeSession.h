@@ -48,7 +48,8 @@ public:
     // en el resultado (permission_denials) y el chat ofrece permitirlos y reintentar
     bool interactivePermissions() const { return m_stdioPermissions; }
 
-    bool send(const QString &text);
+    // attachments: bloques de contenido extra (imágenes en base64) que van antes del texto
+    bool send(const QString &text, const QJsonArray &attachments = QJsonArray());
     void interrupt();
     void stop();   // termina el proceso (la conversación se puede retomar)
 
@@ -104,6 +105,7 @@ private:
     bool m_stdioPermissions = true;
     QSet<QString> m_unsupportedFlags;   // opciones que esta versión de la CLI rechazó
     QString m_unsentMessage;            // se reenvía si la CLI se relanza al arrancar
+    QJsonArray m_unsentAttachments;
     int m_startAttempts = 0;
     int m_requestCounter = 0;
     QHash<QString, QString> m_pendingControl;   // request_id -> tipo

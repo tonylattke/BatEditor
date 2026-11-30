@@ -666,6 +666,13 @@ EN = {
     'Es la rama remota que sigue tu rama actual («%1»).': 'It is the remote branch your current branch ("%1") tracks.',
     'Eliminar rama remota': 'Delete Remote Branch',
     'Eliminar en el remoto': 'Delete on Remote',
+    'no es una imagen válida': 'not a valid image',
+    'Adjuntar archivos o imágenes': 'Attach Files or Images',
+    'Todos los archivos (*);;Imágenes (*.png *.jpg *.jpeg *.gif *.webp *.bmp)': 'All Files (*);;Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp)',
+    'Quitar adjunto': 'Remove attachment',
+    'Adjuntar archivos o imágenes (también puedes pegar una imagen con Ctrl+V o arrastrar archivos)': 'Attach files or images (you can also paste an image with Ctrl+V or drag files in)',
+    'Mira los archivos adjuntos.': 'Take a look at the attached files.',
+    'No se pudieron adjuntar: %1': 'Could not attach: %1',
 }
 
 # Tabla de atajos (HTML): se traduce por frases
