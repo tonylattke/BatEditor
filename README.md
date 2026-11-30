@@ -260,7 +260,7 @@ escribiendo, Enter ejecuta y Esc cierra:
 |---|---|---|
 | Pull | `Ctrl+Alt+P` | — (usa la última opción elegida) |
 | Opciones de pull | `Ctrl+Alt+Shift+P` | `pull`, `pull --ff-only`, `pull --rebase`, `pull --rebase --autostash`, `fetch`, `fetch --tags`, `fetch --prune`, `fetch --all` |
-| Push | `Ctrl+Alt+U` | Si la rama aún no existe en el remoto, ofrece publicarla (`--set-upstream`) |
+| Push | `Ctrl+Alt+U` | Si la rama no tiene rama remota (o git lo rechaza por eso), la publica automáticamente con `git push --set-upstream origin <rama>` |
 | Opciones de push | `Ctrl+Alt+Shift+U` | `push`, `push --set-upstream <remoto> <rama>`, `push --force-with-lease` (pide confirmación), `push --follow-tags`, `push --tags` |
 | Fetch | `Ctrl+Alt+F` | — |
 | Merge | `Ctrl+Alt+M` | Eliges la rama (local o remota) y luego `merge`, `merge --no-ff`, `merge --ff-only` o `merge --squash` |

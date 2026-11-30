@@ -659,6 +659,8 @@ EN = {
     'La carpeta abierta no es un repositorio Git': 'The open folder is not a Git repository',
     'Espera a que termine el comando de Git en curso.': 'Wait for the running Git command to finish.',
     '… y %1 más': '… and %1 more',
+    'El repositorio no tiene ningún remoto configurado.': 'The repository has no remote configured.',
+    'La rama «%1» no tiene rama remota: se publica con --set-upstream': 'Branch “%1” has no upstream: publishing it with --set-upstream',
 }
 
 # Tabla de atajos (HTML): se traduce por frases

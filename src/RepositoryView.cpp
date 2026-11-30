@@ -2372,6 +2372,7 @@ void RepositoryView::finishCommand(bool ok)
         return;
     m_process->deleteLater();
     m_process = nullptr;
+    const QString pushRetryBranch = std::exchange(m_pushRetryBranch, QString());
 
     const Theme::Colors &c = Theme::colors();
     const QString summary = ok ? lastLine(m_commandOutput) : errorLine(m_commandOutput);
@@ -2397,6 +2398,15 @@ void RepositoryView::finishCommand(bool ok)
     Q_EMIT statusMessage(ok ? tr("%1: completado").arg(m_runningTitle) : tr("%1: falló").arg(m_runningTitle));
     reload();
     Q_EMIT commandFinished(ok, m_commandOutput);
+
+    // "has no upstream branch": git sugiere "git push --set-upstream <remoto> <rama>" (en
+    // cualquier idioma); la primera línea es el comando que se ejecutó, no el aviso
+    if (!ok && !pushRetryBranch.isEmpty() && pushRetryBranch == m_repo.branchName()
+        && m_commandOutput.section(QLatin1Char('\n'), 1).contains(QLatin1String("--set-upstream"))) {
+        Q_EMIT statusMessage(tr("La rama «%1» no tiene rama remota: se publica con --set-upstream").arg(pushRetryBranch));
+        QTimer::singleShot(0, this, [this, pushRetryBranch] { pushSetUpstream(pushRetryBranch); });
+        return;
+    }
 
     // Cambio de rama terminado: ahora los submódulos, según lo elegido
     const SubmoduleSwitch mode = std::exchange(m_pendingSubmoduleSwitch, SubmoduleSwitch::None);
@@ -2582,17 +2592,7 @@ void RepositoryView::push()
     }
     const QString branch = m_repo.branchName();
     if (m_repo.upstreamName().isEmpty()) {
-        const QStringList remotes = m_repo.remoteNames();
-        if (remotes.isEmpty())
-            return;
-        const QString remote = remotes.contains(QLatin1String("origin")) ? QStringLiteral("origin") : remotes.first();
-        const auto answer = QMessageBox::question(
-            this, tr("Publicar rama"),
-            tr("La rama «%1» todavía no existe en el remoto.\n\n¿Publicarla como «%2/%1»?").arg(branch, remote));
-        if (answer != QMessageBox::Yes)
-            return;
-        runGit({QStringLiteral("push"), QStringLiteral("--progress"), QStringLiteral("--set-upstream"), remote, branch},
-               QStringLiteral("git push --set-upstream %1 %2").arg(remote, branch));
+        pushSetUpstream(branch);
         return;
     }
     const QString command = QSettings().value(QLatin1String(kPushSetting), QStringLiteral("push")).toString();
@@ -2608,6 +2608,20 @@ void RepositoryView::push()
     QStringList args = command.split(QLatin1Char(' '), Qt::SkipEmptyParts);
     args.insert(1, QStringLiteral("--progress"));
     runGit(args, QStringLiteral("git ") + command);
+    if (isBusy())
+        m_pushRetryBranch = branch;
+}
+
+void RepositoryView::pushSetUpstream(const QString &branch)
+{
+    const QStringList remotes = m_repo.remoteNames();
+    if (remotes.isEmpty()) {
+        QMessageBox::information(this, tr("Push"), tr("El repositorio no tiene ningún remoto configurado."));
+        return;
+    }
+    const QString remote = remotes.contains(QLatin1String("origin")) ? QStringLiteral("origin") : remotes.first();
+    runGit({QStringLiteral("push"), QStringLiteral("--progress"), QStringLiteral("--set-upstream"), remote, branch},
+           QStringLiteral("git push --set-upstream %1 %2").arg(remote, branch));
 }
 
 void RepositoryView::showPullOptions()
@@ -2678,6 +2692,8 @@ void RepositoryView::showPushOptions()
             QStringList args = command.split(QLatin1Char(' '), Qt::SkipEmptyParts);
             args.insert(1, QStringLiteral("--progress"));
             runGit(args, QStringLiteral("git ") + command);
+            if (isBusy() && (command == QLatin1String("push") || command == QLatin1String("push --follow-tags")))
+                m_pushRetryBranch = m_repo.branchName();
             updateRemoteButtons();
         };
         items << item;

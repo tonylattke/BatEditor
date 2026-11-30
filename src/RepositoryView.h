@@ -113,6 +113,7 @@ private:
     void showMergeOptions(const QString &branch);
     void showSwitchPalette();
     void finishCommand(bool ok);
+    void pushSetUpstream(const QString &branch);   // git push --set-upstream <origin> <rama>
     // Qué hacer con los submódulos después de cambiar de rama
     enum class SubmoduleSwitch {
         None,            // no tocarlos (sin submódulos, o rama nueva desde la actual)
@@ -197,6 +198,7 @@ private:
     QString m_runningTitle;
     QString m_commandOutput;
     int m_runCounter = 0;
+    QString m_pushRetryBranch;   // push en curso: si falla por no tener upstream, se reintenta con --set-upstream
     // Al terminar el cambio de rama en curso: qué hacer con los submódulos y con qué rama
     SubmoduleSwitch m_pendingSubmoduleSwitch = SubmoduleSwitch::None;
     QString m_pendingSubmoduleBranch;
