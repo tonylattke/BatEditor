@@ -123,6 +123,8 @@ private:
     EditorTab *tabForPath(const QString &path) const;
     ChatPanel *m_chat = nullptr;
     QToolButton *m_chatButton = nullptr;
+    bool isChatOpen() const;
+    void syncChatButton();
     QAction *m_chatAction = nullptr;
     QTimer *m_chatContextTimer = nullptr;
 

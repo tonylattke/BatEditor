@@ -428,6 +428,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_chatContextTimer, &QTimer::timeout, this, [this] { m_chat->refreshContext(); });
 
     createMenus();
+    syncChatButton();   // el panel puede abrirse ya visible (sesión anterior)
 
     resize(1400, 860);
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
@@ -751,6 +752,7 @@ QWidget *MainWindow::createEditorPage()
     m_editorSplitter->setChildrenCollapsible(false);
     m_editorSplitter->restoreState(QSettings().value(QStringLiteral("window/editorSplitter")).toByteArray());
     m_chat->setVisible(QSettings().value(QStringLiteral("chat/visible"), false).toBool());
+    m_chat->installEventFilter(this);
     return m_editorSplitter;
 }
 
@@ -952,7 +954,7 @@ void MainWindow::createMenus()
     });
     m_chatAction = view->addAction(tr("Chat con Claude"));
     m_chatAction->setCheckable(true);
-    m_chatAction->setChecked(m_chat->isVisibleTo(this));
+    m_chatAction->setChecked(isChatOpen());
     m_chatAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_I));
     connect(m_chatAction, &QAction::triggered, this, [this](bool on) {
         if (m_modeSwitch->mode() == ModeSwitch::Git) {
@@ -1069,13 +1071,33 @@ void MainWindow::setMode(ModeSwitch::Mode mode)
     updateStatus();
 }
 
+// Visible "dentro del editor": no cuenta que la página del editor esté oculta en modo Git
+bool MainWindow::isChatOpen() const
+{
+    return m_chat && m_chat->isVisibleTo(m_editorSplitter);
+}
+
+void MainWindow::syncChatButton()
+{
+    const bool open = isChatOpen();
+    if (m_chatButton && m_chatButton->isChecked() != open) {
+        const QSignalBlocker blocker(m_chatButton);
+        m_chatButton->setChecked(open);
+    }
+    if (m_chatAction && m_chatAction->isChecked() != open) {
+        const QSignalBlocker blocker(m_chatAction);
+        m_chatAction->setChecked(open);
+    }
+}
+
 void MainWindow::setChatVisible(bool visible)
 {
     QSettings().setValue(QStringLiteral("chat/visible"), visible);
     m_chatButton->setChecked(visible);
     if (m_chatAction)
         m_chatAction->setChecked(visible);
-    if (visible == m_chat->isVisibleTo(this)) {
+    if (visible == isChatOpen()) {
+        syncChatButton();
         if (visible)
             m_chat->focusInput();
         return;
@@ -1094,6 +1116,7 @@ void MainWindow::setChatVisible(bool visible)
     } else if (CodeEditor *e = currentEditor()) {
         e->setFocus();
     }
+    syncChatButton();
 }
 
 // ---------------------------------------------------------------------------
@@ -1230,6 +1253,9 @@ void MainWindow::hideDragPreview()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    // El botón ✦ Chat y Ver › Chat siguen siempre el estado real del panel
+    if (watched == m_chat && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
+        QTimer::singleShot(0, this, &MainWindow::syncChatButton);
     if (watched != m_tabs->tabBar())
         return QMainWindow::eventFilter(watched, event);
     QTabBar *bar = m_tabs->tabBar();
