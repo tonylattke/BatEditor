@@ -45,6 +45,10 @@ Tiene dos partes: el **explorador de carpetas** a la izquierda (la carpeta abier
 nodo raíz bajo «CARPETAS»; se oculta y se muestra con `Ctrl+B`) y las **pestañas** con los
 archivos abiertos.
 
+- El panel de carpetas tiene dos bloques. Arriba, «CARPETAS» con el proyecto y los botones Ubicar
+  archivo (`Alt+F1`), Contraer y Expandir. Abajo, «EQUIPO»: todo el sistema (`/` en Linux, las
+  unidades C:, D:… en Windows). Cada carpeta se lee solo al abrirla; doble clic abre un archivo y
+  el clic derecho permite abrir una carpeta como proyecto o una terminal en ella.
 - Pestañas que se pueden mover y cerrar, con el indicador ● de cambios sin guardar. Doble clic en
   la barra vacía crea un archivo nuevo.
 - **Sacar una pestaña a otra ventana**, como en Sublime Text o VS Code: arrástrala y suéltala fuera

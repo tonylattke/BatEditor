@@ -493,15 +493,84 @@ QWidget *MainWindow::createEditorPage()
     empty->setObjectName(QStringLiteral("sidebarEmpty"));
     empty->setAlignment(Qt::AlignCenter);
 
+    // Bloque superior: la carpeta del proyecto
+    auto *projectBlock = new QWidget(this);
+    projectBlock->setObjectName(QStringLiteral("sidebar"));
+    auto *pl = new QVBoxLayout(projectBlock);
+    pl->setContentsMargins(0, 0, 0, 0);
+    pl->setSpacing(0);
+    pl->addWidget(header);
+    pl->addWidget(m_tree, 1);
+    pl->addWidget(empty, 1);
+    m_tree->hide();
+
+    // Bloque inferior: todo el equipo (/ en Linux, las unidades en Windows). QFileSystemModel
+    // solo lee una carpeta cuando se expande, en segundo plano, y solo vigila las abiertas.
+    m_systemModel = new QFileSystemModel(this);
+    m_systemModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot);
+    m_systemModel->setReadOnly(true);
+    m_systemModel->setRootPath(QString());
+    m_systemTree = new QTreeView(this);
+    m_systemTree->setModel(m_systemModel);
+    m_systemTree->setHeaderHidden(true);
+    m_systemTree->setSortingEnabled(true);
+    m_systemTree->sortByColumn(0, Qt::AscendingOrder);
+    for (int c = 1; c < 4; ++c)
+        m_systemTree->hideColumn(c);
+    m_systemTree->setAnimated(false);
+    m_systemTree->setIndentation(14);
+    m_systemTree->setUniformRowHeights(true);
+#ifndef Q_OS_WIN
+    m_systemTree->expand(m_systemModel->index(QStringLiteral("/")));
+#endif
+    connect(m_systemTree, &QTreeView::activated, this, [this](const QModelIndex &idx) {
+        if (!m_systemModel->isDir(idx))
+            openFile(m_systemModel->filePath(idx));
+    });
+    m_systemTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_systemTree, &QTreeView::customContextMenuRequested, this, &MainWindow::showSystemTreeMenu);
+
+    auto *systemHeader = new QWidget(this);
+    systemHeader->setObjectName(QStringLiteral("sidebarHeaderRow"));
+    auto *shl = new QHBoxLayout(systemHeader);
+    shl->setContentsMargins(0, 0, 8, 0);
+    shl->setSpacing(2);
+    auto *systemLabel = new QLabel(tr("EQUIPO"), systemHeader);
+    systemLabel->setObjectName(QStringLiteral("sidebarHeader"));
+    shl->addWidget(systemLabel, 1);
+    auto *systemCollapse = new QToolButton(systemHeader);
+    systemCollapse->setObjectName(QStringLiteral("sidebarTool"));
+    systemCollapse->setText(QStringLiteral("⊟"));
+    systemCollapse->setToolTip(tr("Contraer el explorador del equipo"));
+    systemCollapse->setCursor(Qt::PointingHandCursor);
+    systemCollapse->setAutoRaise(true);
+    connect(systemCollapse, &QToolButton::clicked, m_systemTree, &QTreeView::collapseAll);
+    shl->addWidget(systemCollapse);
+
+    auto *systemBlock = new QWidget(this);
+    systemBlock->setObjectName(QStringLiteral("sidebar"));
+    auto *syl = new QVBoxLayout(systemBlock);
+    syl->setContentsMargins(0, 0, 0, 0);
+    syl->setSpacing(0);
+    syl->addWidget(systemHeader);
+    syl->addWidget(m_systemTree, 1);
+
+    m_sidebarSplitter = new QSplitter(Qt::Vertical, this);
+    m_sidebarSplitter->addWidget(projectBlock);
+    m_sidebarSplitter->addWidget(systemBlock);
+    m_sidebarSplitter->setStretchFactor(0, 2);
+    m_sidebarSplitter->setStretchFactor(1, 1);
+    m_sidebarSplitter->setSizes({650, 350});
+    m_sidebarSplitter->setHandleWidth(1);
+    m_sidebarSplitter->setChildrenCollapsible(false);
+    m_sidebarSplitter->restoreState(QSettings().value(QStringLiteral("window/sidebarSplitter")).toByteArray());
+
     m_sidebar = new QWidget(this);
     m_sidebar->setObjectName(QStringLiteral("sidebar"));
     auto *sl = new QVBoxLayout(m_sidebar);
     sl->setContentsMargins(0, 0, 0, 0);
     sl->setSpacing(0);
-    sl->addWidget(header);
-    sl->addWidget(m_tree, 1);
-    sl->addWidget(empty, 1);
-    m_tree->hide();
+    sl->addWidget(m_sidebarSplitter, 1);
 
     // --- Pestañas ---
     m_tabs = new QTabWidget(this);
@@ -1274,6 +1343,24 @@ bool MainWindow::openFile(const QString &path)
     return true;
 }
 
+// Explorador del equipo: solo abrir y mostrar (nada de renombrar o borrar archivos del sistema)
+void MainWindow::showSystemTreeMenu(const QPoint &pos)
+{
+    const QModelIndex idx = m_systemTree->indexAt(pos);
+    if (!idx.isValid())
+        return;
+    const QString path = m_systemModel->filePath(idx);
+    QMenu menu(this);
+    if (m_systemModel->isDir(idx)) {
+        menu.addAction(tr("Abrir como carpeta del proyecto"), this, [this, path] { openFolder(path); });
+        menu.addAction(tr("Abrir terminal aquí"), this, [this, path] { openTerminal(path); });
+    } else {
+        menu.addAction(tr("Abrir"), this, [this, path] { openFile(path); });
+    }
+    menu.addAction(tr("Mostrar en el explorador"), this, [this, path] { revealInExplorer(path); });
+    menu.exec(m_systemTree->viewport()->mapToGlobal(pos));
+}
+
 void MainWindow::revealCurrentFile()
 {
     EditorTab *tab = currentTab();
@@ -1629,6 +1716,7 @@ void MainWindow::saveSession()
     QSettings settings;
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/editorSplitter"), m_editorSplitter->saveState());
+    settings.setValue(QStringLiteral("window/sidebarSplitter"), m_sidebarSplitter->saveState());
     settings.setValue(QStringLiteral("editor/pointSize"), m_fontSize);
     settings.setValue(QStringLiteral("editor/wordWrap"), m_wordWrap);
     settings.setValue(QStringLiteral("editor/indentWidth"), m_indentWidth);
