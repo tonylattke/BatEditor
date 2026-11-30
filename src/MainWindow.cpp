@@ -333,6 +333,7 @@ MainWindow::MainWindow(QWidget *parent)
     auto *cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setContentsMargins(0, 0, 0, 0);
     cornerLayout->setSpacing(8);
+    cornerLayout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_chatButton = new QToolButton(corner);
     m_chatButton->setText(tr("✦  Chat"));
     m_chatButton->setToolTip(tr("Mostrar / ocultar el chat con Claude (Ctrl+Alt+I)"));
@@ -341,17 +342,20 @@ MainWindow::MainWindow(QWidget *parent)
     m_chatButton->setMinimumWidth(76);
     {
         const Theme::Colors &c = Theme::colors();
+        const int barHeight = QFontMetrics(m_chatButton->font()).height() + 10;
+        m_chatButton->setFixedHeight(barHeight);
+        m_chatButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         m_chatButton->setStyleSheet(
-            QStringLiteral("QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:3px 12px; }"
+            QStringLiteral("QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:2px 12px; }"
                            "QToolButton:hover { color:%4; }"
-                           "QToolButton:checked { background:%5; color:%6; font-weight:bold; border-color:%5; }")
+                           "QToolButton:checked { background:%5; color:%6; border-color:%5; }")
                 .arg(c.backgroundAlt.name(), c.muted.name(), c.border.name(), c.foreground.name(), c.accent.name(),
                      c.background.name()));
     }
     connect(m_chatButton, &QToolButton::clicked, this, [this](bool on) { setChatVisible(on); });
     m_modeSwitch = new ModeSwitch(corner);
     cornerLayout->addWidget(m_chatButton, 0, Qt::AlignVCenter);
-    cornerLayout->addWidget(m_modeSwitch);
+    cornerLayout->addWidget(m_modeSwitch, 0, Qt::AlignVCenter);
     menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
     connect(m_modeSwitch, &ModeSwitch::modeChanged, this, [this](ModeSwitch::Mode m) { setMode(m); });
 
@@ -440,6 +444,11 @@ QWidget *MainWindow::createEditorPage()
         if (idx.isValid())
             m_tree->expand(idx);
     });
+    // Ubicar un archivo cuyas carpetas aún no se habían cargado: se reintenta al cargar
+    connect(m_fsModel, &QFileSystemModel::directoryLoaded, this, [this] {
+        if (!m_revealPending.isEmpty())
+            QTimer::singleShot(0, this, [this] { revealPath(m_revealPending, false); });
+    });
     connect(m_tree, &QTreeView::activated, this, [this](const QModelIndex &proxyIndex) {
         const QModelIndex idx = m_fsProxy->mapToSource(proxyIndex);
         if (!m_fsModel->isDir(idx))
@@ -457,8 +466,29 @@ QWidget *MainWindow::createEditorPage()
     auto *deleteShortcut = new QShortcut(QKeySequence::Delete, m_tree, nullptr, nullptr, Qt::WidgetShortcut);
     connect(deleteShortcut, &QShortcut::activated, this, [this] { deletePaths(selectedTreePaths(m_tree->currentIndex())); });
 
-    auto *header = new QLabel(tr("CARPETAS"), this);
-    header->setObjectName(QStringLiteral("sidebarHeader"));
+    auto *header = new QWidget(this);
+    header->setObjectName(QStringLiteral("sidebarHeaderRow"));
+    auto *hl = new QHBoxLayout(header);
+    hl->setContentsMargins(0, 0, 8, 0);
+    hl->setSpacing(2);
+    auto *headerLabel = new QLabel(tr("CARPETAS"), header);
+    headerLabel->setObjectName(QStringLiteral("sidebarHeader"));
+    hl->addWidget(headerLabel, 1);
+    auto addTreeButton = [&](const QString &glyph, const QString &tip, auto slot) {
+        auto *b = new QToolButton(header);
+        b->setObjectName(QStringLiteral("sidebarTool"));
+        b->setText(glyph);
+        b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setAutoRaise(true);
+        connect(b, &QToolButton::clicked, this, slot);
+        hl->addWidget(b);
+    };
+    addTreeButton(QStringLiteral("◎"), tr("Ubicar el archivo abierto en las carpetas (Alt+F1)"), [this] { revealCurrentFile(); });
+    addTreeButton(QStringLiteral("⊟"), tr("Contraer todas las carpetas"), [this] { collapseAllFolders(); });
+    addTreeButton(QStringLiteral("⊞"), tr("Expandir todas las carpetas"), [this] { expandAllFolders(); });
+    auto *revealShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_F1), this);
+    connect(revealShortcut, &QShortcut::activated, this, [this] { revealCurrentFile(); });
     auto *empty = new QLabel(tr("Archivo › Abrir carpeta…\n(Ctrl+Shift+O)"), this);
     empty->setObjectName(QStringLiteral("sidebarEmpty"));
     empty->setAlignment(Qt::AlignCenter);
@@ -1244,6 +1274,91 @@ bool MainWindow::openFile(const QString &path)
     return true;
 }
 
+void MainWindow::revealCurrentFile()
+{
+    EditorTab *tab = currentTab();
+    if (!tab || tab->isUntitled()) {
+        statusBar()->showMessage(tr("No hay ningún archivo abierto para ubicar."), 3000);
+        return;
+    }
+    revealPath(tab->filePath(), true);
+}
+
+// Abre las carpetas que llevan hasta `path` y lo selecciona. Si alguna aún no está
+// cargada (QFileSystemModel carga en segundo plano) se reintenta al llegar
+bool MainWindow::revealPath(const QString &path, bool userRequest)
+{
+    const QString file = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString rootPrefix = m_rootPath + QLatin1Char('/');
+    if (m_rootPath.isEmpty() || !(file == m_rootPath || file.startsWith(rootPrefix))) {
+        m_revealPending.clear();
+        if (userRequest)
+            statusBar()->showMessage(tr("El archivo no está dentro de la carpeta abierta."), 3000);
+        return false;
+    }
+    if (userRequest && m_sidebar && !m_sidebar->isVisible())
+        m_sidebar->show();
+
+    // Cada carpeta desde la raíz del proyecto hasta el archivo
+    QStringList chain{m_rootPath};
+    const QStringList parts = file.mid(rootPrefix.size()).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QString current = m_rootPath;
+    for (const QString &p : parts) {
+        current += QLatin1Char('/') + p;
+        chain << current;
+    }
+    QModelIndex proxy;
+    for (const QString &step : std::as_const(chain)) {
+        proxy = m_fsProxy->mapFromSource(m_fsModel->index(step));
+        if (!proxy.isValid()) {
+            m_revealPending = file;   // falta cargar esa carpeta
+            return false;
+        }
+        if (step != file)
+            m_tree->expand(proxy);
+    }
+    m_revealPending.clear();
+    m_tree->setCurrentIndex(proxy);
+    m_tree->scrollTo(proxy, QAbstractItemView::PositionAtCenter);
+    return true;
+}
+
+void MainWindow::collapseAllFolders()
+{
+    m_revealPending.clear();
+    m_tree->collapseAll();
+    // La carpeta del proyecto queda abierta con su primer nivel visible
+    if (!m_rootPath.isEmpty() && m_containerPath != m_rootPath)
+        m_tree->expand(m_fsProxy->mapFromSource(m_fsModel->index(m_rootPath)));
+}
+
+void MainWindow::expandAllFolders()
+{
+    if (m_rootPath.isEmpty())
+        return;
+    // QFileSystemModel solo conoce lo que ya se ha cargado: se recorren las carpetas en disco
+    // y se abren una a una. Con proyectos enormes se para en un límite para no bloquear.
+    constexpr int kMaxFolders = 4000;
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    QStringList queue{m_rootPath};
+    int count = 0;
+    while (!queue.isEmpty() && count < kMaxFolders) {
+        const QString dir = queue.takeFirst();
+        const QModelIndex proxy = m_fsProxy->mapFromSource(m_fsModel->index(dir));
+        if (!proxy.isValid())
+            continue;   // oculta (.git)
+        m_tree->expand(proxy);
+        ++count;
+        const QStringList subdirs = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDir::Name);
+        for (const QString &name : subdirs)
+            if (name != QLatin1String(".git"))
+                queue << dir + QLatin1Char('/') + name;
+    }
+    QGuiApplication::restoreOverrideCursor();
+    if (!queue.isEmpty())
+        statusBar()->showMessage(tr("Se expandieron %1 carpetas (el proyecto tiene más).").arg(count), 5000);
+}
+
 void MainWindow::openFolder(const QString &path)
 {
     const QString absolute = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
@@ -1486,6 +1601,7 @@ void MainWindow::showShortcuts()
 <tr><td><b>Ctrl+Shift+M</b></td><td>Mostrar / ocultar el minimapa (clic: ir a esa línea; arrastrar: desplazar)</td></tr>
 <tr><td><b>Ctrl+B</b></td><td>Mostrar / ocultar el explorador de carpetas</td></tr>
 <tr><td><b>Ctrl+Alt+I</b></td><td>Mostrar / ocultar el chat con Claude</td></tr>
+<tr><td><b>Alt+F1</b></td><td>Ubicar el archivo abierto en las carpetas</td></tr>
 <tr><td><b>Enter / Shift+Enter</b></td><td>En el chat: enviar / nueva línea (Mayús+Tab cambia de modo, Esc detiene)</td></tr>
 <tr><td><b>F5</b></td><td>Actualizar el repositorio (modo Git)</td></tr>
 <tr><td><b>Ctrl+Alt+P / Ctrl+Alt+Shift+P</b></td><td>Pull / opciones de pull</td></tr>

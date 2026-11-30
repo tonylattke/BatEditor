@@ -3,7 +3,9 @@
 #include "Theme.h"
 
 #include <QButtonGroup>
+#include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QSizePolicy>
 #include <QToolButton>
 
 ModeSwitch::ModeSwitch(QWidget *parent)
@@ -19,32 +21,38 @@ ModeSwitch::ModeSwitch(QWidget *parent)
 
     auto *group = new QButtonGroup(this);
     group->setExclusive(true);
+    const int barHeight = QFontMetrics(m_editor->font()).height() + 10;
     for (QToolButton *b : {m_editor, m_git}) {
         b->setCheckable(true);
         b->setCursor(Qt::PointingHandCursor);
         b->setMinimumWidth(84);
+        b->setFixedHeight(barHeight);
+        b->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         group->addButton(b);
     }
     m_editor->setChecked(true);
 
-    // Estilo de "pastilla": el segmento activo se pinta con el color de acento
+    // Pastilla segmentada: misma altura en ambos estados (sin negrita al marcar, que desalineaba los segmentos)
     const QString base = QStringLiteral(
-        "QToolButton { background:%1; color:%2; border:1px solid %3; padding:3px 12px; }"
+        "QToolButton { background:%1; color:%2; border:1px solid %3; padding:2px 12px; margin:0; }"
         "QToolButton:hover { color:%4; }"
-        "QToolButton:checked { background:%5; color:%6; font-weight:bold; border-color:%5; }");
+        "QToolButton:checked { background:%5; color:%6; border-color:%5; }");
     const QString style = base.arg(c.backgroundAlt.name(), c.muted.name(), c.border.name(), c.foreground.name(),
                                    c.accent.name(), c.background.name());
     m_editor->setStyleSheet(style + QStringLiteral("QToolButton { border-top-left-radius:4px; border-bottom-left-radius:4px; border-right:none; }"));
-    m_git->setStyleSheet(style + QStringLiteral("QToolButton { border-top-right-radius:4px; border-bottom-right-radius:4px; }"));
+    m_git->setStyleSheet(style
+                         + QStringLiteral("QToolButton { border-top-right-radius:4px; border-bottom-right-radius:4px; "
+                                          "margin-left:-1px; }"));
 
     connect(m_editor, &QToolButton::clicked, this, [this] { setMode(Editor); });
     connect(m_git, &QToolButton::clicked, this, [this] { setMode(Git); });
 
+    setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 2, 8, 2);
+    layout->setContentsMargins(0, 0, 8, 0);
     layout->setSpacing(0);
-    layout->addWidget(m_editor);
-    layout->addWidget(m_git);
+    layout->addWidget(m_editor, 0, Qt::AlignVCenter);
+    layout->addWidget(m_git, 0, Qt::AlignVCenter);
 }
 
 void ModeSwitch::setMode(Mode mode)

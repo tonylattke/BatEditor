@@ -357,6 +357,9 @@ void apply(QApplication &app)
         QSplitter::handle { background: %1; }
         QLabel#sidebarHeader { color: %3; font-weight: bold; padding: 10px 14px 6px 14px; background: %2; }
         QLabel#sidebarEmpty { color: %3; background: %2; }
+        QWidget#sidebarHeaderRow { background: %2; }
+        QToolButton#sidebarTool { background: transparent; border: none; color: %3; padding: 2px 5px; margin-top: 4px; border-radius: 3px; }
+        QToolButton#sidebarTool:hover { color: %5; background: %7; }
         QLabel#paneTitle { color: %5; padding: 7px; background: %2; border-bottom: 1px solid %1; }
         QWidget#sidebar { background: %2; }
         QGroupBox { border: 1px solid %1; border-radius: 4px; margin-top: 14px; padding: 12px 10px 8px 10px; }

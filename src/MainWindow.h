@@ -64,6 +64,10 @@ private:
 
     // Menú contextual del explorador de carpetas
     void showFolderTreeMenu(const QPoint &pos);
+    void revealCurrentFile();   // abre las carpetas hasta el archivo activo y lo selecciona
+    bool revealPath(const QString &path, bool userRequest);
+    void collapseAllFolders();
+    void expandAllFolders();
     void createFileIn(const QString &dir);
     void createFolderIn(const QString &dir);
     QStringList selectedTreePaths(const QModelIndex &clicked) const;
@@ -127,6 +131,7 @@ private:
     QTreeView *m_tree = nullptr;
     QFileSystemModel *m_fsModel = nullptr;
     FolderProxyModel *m_fsProxy = nullptr;
+    QString m_revealPending;   // archivo a ubicar cuando terminen de cargarse sus carpetas
     QTabWidget *m_tabs = nullptr;
     QLabel *m_positionLabel = nullptr;
     QLabel *m_indentLabel = nullptr;
