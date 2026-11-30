@@ -655,6 +655,9 @@ EN = {
     '«Abrir con BatCode» quitado del Explorador': '"Open with BatCode" removed from File Explorer',
     'Explorador de Windows': 'File Explorer',
     'Abrir una ventana nueva aunque ya haya otra.': 'Open a new window even if one is already open.',
+    'Crear rama y cambiar a ella…': 'Create Branch and Switch to It…',
+    'La carpeta abierta no es un repositorio Git': 'The open folder is not a Git repository',
+    'Espera a que termine el comando de Git en curso.': 'Wait for the running Git command to finish.',
 }
 
 # Tabla de atajos (HTML): se traduce por frases
@@ -689,6 +692,7 @@ SHORTCUT_PHRASES = [
     ("Pull / opciones de pull", "Pull / pull options"),
     ("Push / opciones de push", "Push / push options"),
     ("Merge (elegir rama)", "Merge (choose branch)"),
+    ("Crear rama desde el punto actual y cambiar a ella", "Create a branch at the current point and switch to it"),
     ("Comandos de Git (stash, rebase, crear rama…)", "Git commands (stash, rebase, create branch…)"),
     ("Commit (en el mensaje)", "Commit (in the message box)"),
     ("Doble clic en una rama", "Double-click a branch"),

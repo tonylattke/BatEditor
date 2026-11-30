@@ -260,6 +260,7 @@ escribiendo, Enter ejecuta y Esc cierra:
 | Opciones de push | `Ctrl+Alt+Shift+U` | `push`, `push --set-upstream <remoto> <rama>`, `push --force-with-lease` (pide confirmación), `push --follow-tags`, `push --tags` |
 | Fetch | `Ctrl+Alt+F` | — |
 | Merge | `Ctrl+Alt+M` | Eliges la rama (local o remota) y luego `merge`, `merge --no-ff`, `merge --ff-only` o `merge --squash` |
+| Crear rama y cambiar a ella… | `Ctrl+Alt+B` | Pide el nombre, crea la rama en el commit actual y cambia a ella (`git switch -c <rama>`). También desde el modo editor, con el repositorio de la carpeta abierta |
 | Comandos de Git | `Ctrl+Shift+P` | Lo anterior más cambiar de rama, crear rama, `stash`, `stash pop`, `merge --abort`, `rebase --continue`, `rebase --abort` y `fetch --all --prune` |
 
 El clic derecho en las ubicaciones también permite fusionar una rama en la actual, hacer fetch

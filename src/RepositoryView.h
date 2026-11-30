@@ -50,6 +50,7 @@ public Q_SLOTS:
     void showPushOptions();
     void showMergePalette();
     void showCommandPalette();
+    void createBranch();       // pide un nombre, crea la rama en HEAD y cambia a ella
 
 Q_SIGNALS:
     void openFileRequested(const QString &absolutePath);
@@ -109,7 +110,6 @@ private:
     void updateRemoteButtons();
     void showMergeOptions(const QString &branch);
     void showSwitchPalette();
-    void createBranch();
     void finishCommand(bool ok);
     // Qué hacer con los submódulos después de cambiar de rama
     enum class SubmoduleSwitch {

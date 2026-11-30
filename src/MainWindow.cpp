@@ -772,6 +772,38 @@ void MainWindow::createMenus()
     addMenuAction(git, tr("Merge…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M), this,
                   onRepo(&RepositoryView::showMergePalette));
     git->addSeparator();
+    // Sin cambiar de modo: en el editor se usa el repositorio de la carpeta abierta
+    addMenuAction(git, tr("Crear rama y cambiar a ella…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_B), this, [this] {
+        const bool inEditor = m_pages->currentWidget() != m_git;
+        RepositoryView *view = nullptr;
+        if (inEditor && !m_rootPath.isEmpty() && m_git->openRepository(m_rootPath, true))
+            view = m_git->currentView();
+        else if (!inEditor)
+            view = m_git->currentView();
+        if (!view) {
+            statusBar()->showMessage(inEditor ? tr("La carpeta abierta no es un repositorio Git")
+                                              : tr("Abre un repositorio en el modo Git"),
+                                     3000);
+            return;
+        }
+        if (view->isBusy()) {
+            QMessageBox::information(this, tr("Crear rama"), tr("Espera a que termine el comando de Git en curso."));
+            return;
+        }
+        view->createBranch();
+        // La barra de salida del modo Git no se ve desde el editor: el error se muestra aquí.
+        // Solo si el comando llegó a lanzarse (no si se canceló el diálogo).
+        if (inEditor && view->isBusy()) {
+            connect(
+                view, &RepositoryView::commandFinished, this,
+                [this](bool ok, const QString &output) {
+                    if (!ok)
+                        QMessageBox::warning(this, tr("Crear rama"), output.trimmed());
+                },
+                Qt::SingleShotConnection);
+        }
+    });
+    git->addSeparator();
     addMenuAction(git, tr("Comandos de Git…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this,
                   onRepo(&RepositoryView::showCommandPalette));
 
@@ -1356,6 +1388,7 @@ void MainWindow::showShortcuts()
 <tr><td><b>Ctrl+Alt+U / Ctrl+Alt+Shift+U</b></td><td>Push / opciones de push</td></tr>
 <tr><td><b>Ctrl+Alt+F</b></td><td>Fetch</td></tr>
 <tr><td><b>Ctrl+Alt+M</b></td><td>Merge (elegir rama)</td></tr>
+<tr><td><b>Ctrl+Alt+B</b></td><td>Crear rama desde el punto actual y cambiar a ella</td></tr>
 <tr><td><b>Ctrl+Shift+P</b></td><td>Comandos de Git (stash, rebase, crear rama…)</td></tr>
 <tr><td><b>Ctrl+Enter</b></td><td>Commit (en el mensaje)</td></tr>
 <tr><td><b>Doble clic en una rama</b></td><td>Cambiar a esa rama</td></tr>
