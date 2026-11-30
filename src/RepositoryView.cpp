@@ -455,6 +455,8 @@ void RepositoryView::buildUi()
             return;
         m_workingSelected = item->data(KindRole).toInt() == 0;
         m_selectedCommit = item->data(IdRole).toString();
+        if (m_workingSelected)
+            loadWorkingChanges();   // pudieron cambiar mientras se veía un commit
         showSelection();
     });
 
@@ -508,6 +510,8 @@ void RepositoryView::buildUi()
     m_detail->setWidgetResizable(true);
     m_detail->setFrameShape(QFrame::NoFrame);
     m_detail->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    connect(m_detail->verticalScrollBar(), &QScrollBar::valueChanged, this, &RepositoryView::queueMaterializeSlots);
+    connect(m_detail->verticalScrollBar(), &QScrollBar::rangeChanged, this, &RepositoryView::queueMaterializeSlots);
     m_detailPane = new QWidget(this);
     auto *paneLayout = new QVBoxLayout(m_detailPane);
     paneLayout->setContentsMargins(0, 0, 0, 0);
@@ -551,11 +555,35 @@ void RepositoryView::reload()
 {
     if (!m_repo.isOpen())
         return;
+    // Oculta (otra pestaña, modo Editor): se recarga al mostrarse
+    if (!isVisible()) {
+        m_reloadPending = true;
+        return;
+    }
+    m_reloadPending = false;
     m_branchLabel->setText(QStringLiteral("⎇  ") + m_repo.branchName());
     m_branchLabel->setToolTip(m_repo.workdir());
+    loadWorkingChanges();
     reloadLocations();
     reloadCommits();
     updateRemoteButtons();
+}
+
+void RepositoryView::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    // Diferido: quien la muestra suele llamar a reload() justo después (cambio de pestaña o de modo)
+    if (m_reloadPending)
+        QTimer::singleShot(0, this, [this] {
+            if (m_reloadPending)
+                reload();
+        });
+}
+
+void RepositoryView::loadWorkingChanges()
+{
+    m_stagedChanges = m_repo.workingChanges(true);
+    m_unstagedChanges = m_repo.workingChanges(false);
 }
 
 void RepositoryView::reloadLocations()
@@ -715,15 +743,14 @@ void RepositoryView::reloadCommits()
     m_commits->clear();
 
     // Elemento "cambios actuales"
-    const GitRepository::Status st = m_repo.status();
     int untracked = 0;
-    for (const auto &e : st.unstaged)
-        if (e.code == QLatin1Char('?'))
+    for (const auto &f : m_unstagedChanges)
+        if (f.code == QLatin1Char('?'))
             ++untracked;
-    const int unstaged = int(st.unstaged.size()) - untracked;
+    const int unstaged = int(m_unstagedChanges.size()) - untracked;
     QStringList parts;
-    if (!st.staged.isEmpty())
-        parts << tr("%1 preparado(s)").arg(st.staged.size());
+    if (!m_stagedChanges.isEmpty())
+        parts << tr("%1 preparado(s)").arg(m_stagedChanges.size());
     if (unstaged > 0)
         parts << tr("%1 sin preparar").arg(unstaged);
     if (untracked > 0)
@@ -782,9 +809,91 @@ void RepositoryView::showSelection()
         showCommit(m_selectedCommit);
 }
 
+// Sitio de un archivo en el detalle. Con miles de archivos cambiados, crear todos los
+// FileDiffWidget bloquea la interfaz: el hueco ocupa la altura de la cabecera plegada
+// y crea el widget cuando se acerca a la zona visible.
+class LazyFileSlot : public QWidget
+{
+public:
+    using Builder = std::function<FileDiffWidget *(QWidget *parent)>;
+
+    // placeholderHeight <= 0: sin altura fija (se materializa enseguida)
+    LazyFileSlot(Builder build, int placeholderHeight, QWidget *parent)
+        : QWidget(parent), m_build(std::move(build))
+    {
+        if (placeholderHeight > 0)
+            setFixedHeight(placeholderHeight);
+    }
+
+    bool isMaterialized() const { return m_widget; }
+
+    FileDiffWidget *materialize()
+    {
+        if (!m_widget && m_build) {
+            const Builder build = std::move(m_build);
+            m_build = nullptr;
+            m_widget = build(this);
+            auto *l = new QVBoxLayout(this);
+            l->setContentsMargins(0, 0, 0, 0);
+            l->addWidget(m_widget);
+            setMinimumHeight(0);
+            setMaximumHeight(QWIDGETSIZE_MAX);
+            if (isVisible())
+                m_widget->show();
+        }
+        return m_widget;
+    }
+
+private:
+    Builder m_build;
+    FileDiffWidget *m_widget = nullptr;
+};
+
+namespace {
+// Secciones (o commits) con más archivos: diffs plegados y creados al verse
+constexpr int kLazyFileThreshold = 40;
+}
+
+void RepositoryView::queueMaterializeSlots()
+{
+    if (m_materializeQueued || m_lazySlots.isEmpty())
+        return;
+    m_materializeQueued = true;
+    QTimer::singleShot(0, this, &RepositoryView::materializeVisibleSlots);
+}
+
+void RepositoryView::materializeVisibleSlots()
+{
+    m_materializeQueued = false;
+    QWidget *content = m_detail->widget();
+    if (!content || m_lazySlots.isEmpty())
+        return;
+    if (content->layout())
+        content->layout()->activate();
+    const int top = m_detail->verticalScrollBar()->value();
+    const int height = m_detail->viewport()->height();
+    // Una pantalla de margen por arriba y por abajo
+    const int from = top - height;
+    const int to = top + 2 * height;
+    for (auto it = m_lazySlots.begin(); it != m_lazySlots.end();) {
+        LazyFileSlot *slot = *it;
+        if (!slot || slot->isMaterialized()) {
+            it = m_lazySlots.erase(it);
+            continue;
+        }
+        if (slot->y() + slot->height() >= from && slot->y() <= to) {
+            slot->materialize();
+            it = m_lazySlots.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void RepositoryView::setDetailWidget(QWidget *content, QWidget *header)
 {
-    m_fileWidgets.clear();
+    m_fileSlots.clear();
+    m_lazySlots.clear();
     if (m_detailHeader) {
         m_detailHeader->hide();
         m_detailHeader->deleteLater();
@@ -805,13 +914,16 @@ void RepositoryView::setDetailWidget(QWidget *content, QWidget *header)
 
 void RepositoryView::scrollToFile(const QString &key)
 {
-    FileDiffWidget *w = m_fileWidgets.value(key);
+    LazyFileSlot *slot = m_fileSlots.value(key);
+    if (!slot)
+        return;
+    FileDiffWidget *w = slot->materialize();
     if (!w)
         return;
     w->setExpanded(true);
-    QTimer::singleShot(0, this, [this, w = QPointer<FileDiffWidget>(w)] {
-        if (w)
-            m_detail->verticalScrollBar()->setValue(w->y());
+    QTimer::singleShot(0, this, [this, slot = QPointer<LazyFileSlot>(slot)] {
+        if (slot)
+            m_detail->verticalScrollBar()->setValue(slot->y());
     });
 }
 
@@ -828,8 +940,8 @@ void RepositoryView::showWorkingDirectory()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
-    const QList<GitRepository::FileChange> staged = m_repo.workingChanges(true);
-    const QList<GitRepository::FileChange> unstagedAll = m_repo.workingChanges(false);
+    const QList<GitRepository::FileChange> staged = m_stagedChanges;
+    const QList<GitRepository::FileChange> unstagedAll = m_unstagedChanges;
     QList<GitRepository::FileChange> unstaged, untracked;
     for (const auto &f : unstagedAll)
         (f.code == QLatin1Char('?') ? untracked : unstaged) << f;
@@ -902,7 +1014,23 @@ void RepositoryView::showWorkingDirectory()
         h->setForeground(Theme::colors().muted);
     };
 
-    QHash<QString, QPointer<FileDiffWidget>> widgets;
+    QHash<QString, QPointer<LazyFileSlot>> fileSlots;
+    QList<QPointer<LazyFileSlot>> lazySlots;
+    int placeholderHeight = -1;   // altura de una cabecera de archivo plegada
+    auto addFileSlot = [&](const QString &key, const LazyFileSlot::Builder &build, bool lazy) {
+        auto *slot = new LazyFileSlot(build, lazy ? placeholderHeight : 0, content);
+        if (!lazy || placeholderHeight <= 0) {
+            slot->materialize();
+            if (lazy) {
+                slot->ensurePolished();
+                placeholderHeight = slot->sizeHint().height();
+            }
+        } else {
+            lazySlots.append(slot);
+        }
+        layout->addWidget(slot);
+        fileSlots.insert(key, slot);
+    };
     auto addSection = [&](const QString &id, const QString &title, const QList<GitRepository::FileChange> &files,
                           const QString &bulkText, std::function<bool()> bulkAction) {
         if (files.isEmpty())
@@ -933,37 +1061,58 @@ void RepositoryView::showWorkingDirectory()
                 return FileDiffWidget::HunkActions::Staged;
             return FileDiffWidget::HunkActions::None;
         };
+        const FileDiffWidget::HunkActions hunkActions = hunkActionsFor(id);
+        const bool lazy = files.size() > kLazyFileThreshold;
         for (const auto &f : files) {
-            auto *w = new FileDiffWidget(f, content, hunkActionsFor(id));
             const QString key = id + QLatin1Char(':') + f.path;
-            widgets.insert(key, w);
-            const QString abs = QDir(m_repo.workdir()).absoluteFilePath(f.path);
-            if (id == QLatin1String("staged")) {
-                connect(w->addAction(tr("Quitar"), tr("Quitar de preparados")), &QToolButton::clicked, this,
-                        [this, f] { report(m_repo.unstage(f.path), tr("quitar de preparados")); reload(); });
-            } else {
-                connect(w->addAction(tr("Preparar"), tr("Añadir al próximo commit")), &QToolButton::clicked, this,
-                        [this, f] { report(m_repo.stage(f.path), tr("preparar")); reload(); });
-                if (id == QLatin1String("unstaged")) {
-                    connect(w->addAction(tr("Descartar"), tr("Descartar los cambios de este archivo")),
-                            &QToolButton::clicked, this, [this, f] {
-                                const auto answer = QMessageBox::warning(
-                                    this, tr("Descartar cambios"),
-                                    tr("¿Descartar los cambios sin preparar de\n%1?\n\nEsta acción no se puede deshacer.")
-                                        .arg(f.path),
-                                    QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
-                                if (answer != QMessageBox::Discard)
-                                    return;
-                                report(m_repo.discard(f.path), tr("descartar"));
-                                reload();
-                            });
+            auto build = [this, f, id, key, lazy, hunkActions](QWidget *parent) {
+                auto *w = new FileDiffWidget(f, parent, hunkActions);
+                if (lazy)
+                    w->setExpanded(false);
+                const QString abs = QDir(m_repo.workdir()).absoluteFilePath(f.path);
+                if (id == QLatin1String("staged")) {
+                    connect(w->addAction(tr("Quitar"), tr("Quitar de preparados")), &QToolButton::clicked, this,
+                            [this, f] { report(m_repo.unstage(f.path), tr("quitar de preparados")); reload(); });
+                } else {
+                    connect(w->addAction(tr("Preparar"), tr("Añadir al próximo commit")), &QToolButton::clicked, this,
+                            [this, f] { report(m_repo.stage(f.path), tr("preparar")); reload(); });
+                    if (id == QLatin1String("unstaged")) {
+                        connect(w->addAction(tr("Descartar"), tr("Descartar los cambios de este archivo")),
+                                &QToolButton::clicked, this, [this, f] {
+                                    const auto answer = QMessageBox::warning(
+                                        this, tr("Descartar cambios"),
+                                        tr("¿Descartar los cambios sin preparar de\n%1?\n\nEsta acción no se puede deshacer.")
+                                            .arg(f.path),
+                                        QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+                                    if (answer != QMessageBox::Discard)
+                                        return;
+                                    report(m_repo.discard(f.path), tr("descartar"));
+                                    reload();
+                                });
+                    }
                 }
-            }
-            if (f.code != QLatin1Char('D')) {
-                connect(w->addAction(tr("Abrir"), tr("Abrir en el editor")), &QToolButton::clicked, this,
-                        [this, abs] { Q_EMIT openFileRequested(abs); });
-            }
-            layout->addWidget(w);
+                if (f.code != QLatin1Char('D')) {
+                    connect(w->addAction(tr("Abrir"), tr("Abrir en el editor")), &QToolButton::clicked, this,
+                            [this, abs] { Q_EMIT openFileRequested(abs); });
+                }
+                connect(w, &FileDiffWidget::contextMenuRequested, this, [this, key](const QPoint &pos) {
+                    selectFileForMenu(key);
+                    showFileMenu(pos);
+                });
+                if (id == QLatin1String("unstaged")) {
+                    connect(w, &FileDiffWidget::hunkStageRequested, this,
+                            [this, f](int index) { stageHunk(f, index); });
+                    connect(w, &FileDiffWidget::hunkDiscardRequested, this,
+                            [this, f](int index) { discardUnstagedHunk(f, index); });
+                } else if (id == QLatin1String("staged")) {
+                    connect(w, &FileDiffWidget::hunkUnstageRequested, this,
+                            [this, f](int index) { unstageHunk(f, index); });
+                    connect(w, &FileDiffWidget::hunkDiscardRequested, this,
+                            [this, f](int index) { discardStagedHunk(f, index); });
+                }
+                return w;
+            };
+            addFileSlot(key, build, lazy);
 
             auto *fi = new QListWidgetItem(QStringLiteral("%1   %2").arg(f.code == QLatin1Char('?') ? QLatin1Char('U') : f.code).arg(f.path), m_files);
             fi->setForeground(colorForChangeCode(f.code));
@@ -974,36 +1123,20 @@ void RepositoryView::showWorkingDirectory()
             fi->setToolTip(describeChangeCode(f.code));
             if (previouslySelected.contains(f.path))
                 fi->setSelected(true);
-            connect(w, &FileDiffWidget::contextMenuRequested, this, [this, key](const QPoint &pos) {
-                selectFileForMenu(key);
-                showFileMenu(pos);
-            });
-            if (id == QLatin1String("unstaged")) {
-                connect(w, &FileDiffWidget::hunkStageRequested, this,
-                        [this, f](int index) { stageHunk(f, index); });
-                connect(w, &FileDiffWidget::hunkDiscardRequested, this,
-                        [this, f](int index) { discardUnstagedHunk(f, index); });
-            } else if (id == QLatin1String("staged")) {
-                connect(w, &FileDiffWidget::hunkUnstageRequested, this,
-                        [this, f](int index) { unstageHunk(f, index); });
-                connect(w, &FileDiffWidget::hunkDiscardRequested, this,
-                        [this, f](int index) { discardStagedHunk(f, index); });
-            }
         }
     };
     // Mismo orden que Sublime Merge: modificados, sin seguimiento y preparados
-    addSection(QStringLiteral("unstaged"), tr("Archivos modificados"), unstaged, tr("Preparar todo"), [this, unstaged] {
-        for (const auto &f : unstaged)
-            if (!m_repo.stage(f.path))
-                return false;
-        return true;
-    });
-    addSection(QStringLiteral("untracked"), tr("Archivos sin seguimiento"), untracked, tr("Preparar todo"), [this, untracked] {
-        for (const auto &f : untracked)
-            if (!m_repo.stage(f.path))
-                return false;
-        return true;
-    });
+    const auto pathsOf = [](const QList<GitRepository::FileChange> &files) {
+        QStringList paths;
+        paths.reserve(files.size());
+        for (const auto &f : files)
+            paths << f.path;
+        return paths;
+    };
+    addSection(QStringLiteral("unstaged"), tr("Archivos modificados"), unstaged, tr("Preparar todo"),
+               [this, paths = pathsOf(unstaged)] { return m_repo.stagePaths(paths); });
+    addSection(QStringLiteral("untracked"), tr("Archivos sin seguimiento"), untracked, tr("Preparar todo"),
+               [this, paths = pathsOf(untracked)] { return m_repo.stagePaths(paths); });
     addSection(QStringLiteral("staged"), tr("Archivos preparados"), staged, tr("Quitar todo"), [this] { return m_repo.unstageAll(); });
 
     if (staged.isEmpty() && unstagedAll.isEmpty()) {
@@ -1015,7 +1148,9 @@ void RepositoryView::showWorkingDirectory()
     layout->addStretch(1);
 
     setDetailWidget(content, form);
-    m_fileWidgets = widgets;
+    m_fileSlots = fileSlots;
+    m_lazySlots = lazySlots;
+    queueMaterializeSlots();
     QTimer::singleShot(0, this, [this, scroll] { m_detail->verticalScrollBar()->setValue(scroll); });
 }
 
@@ -1119,20 +1254,39 @@ void RepositoryView::showCommit(const QString &commitId)
 
     m_files->clear();
     m_filesAreWorking = false;
-    QHash<QString, QPointer<FileDiffWidget>> widgets;
-    const bool many = changes.size() > 40;
+    QHash<QString, QPointer<LazyFileSlot>> fileSlots;
+    QList<QPointer<LazyFileSlot>> lazySlots;
+    int placeholderHeight = -1;
+    const bool many = changes.size() > kLazyFileThreshold;
     for (const auto &f : changes) {
-        auto *w = new FileDiffWidget(f, content);
-        if (many)
-            w->setExpanded(false);
         const QString key = QStringLiteral("commit:") + f.path;
-        widgets.insert(key, w);
-        if (f.code != QLatin1Char('D')) {
-            const QString abs = QDir(m_repo.workdir()).absoluteFilePath(f.path);
-            connect(w->addAction(tr("Abrir"), tr("Abrir la versión actual en el editor")), &QToolButton::clicked, this,
-                    [this, abs] { Q_EMIT openFileRequested(abs); });
+        auto build = [this, f, key, many](QWidget *parent) {
+            auto *w = new FileDiffWidget(f, parent);
+            if (many)
+                w->setExpanded(false);
+            if (f.code != QLatin1Char('D')) {
+                const QString abs = QDir(m_repo.workdir()).absoluteFilePath(f.path);
+                connect(w->addAction(tr("Abrir"), tr("Abrir la versión actual en el editor")), &QToolButton::clicked,
+                        this, [this, abs] { Q_EMIT openFileRequested(abs); });
+            }
+            connect(w, &FileDiffWidget::contextMenuRequested, this, [this, key](const QPoint &pos) {
+                selectFileForMenu(key);
+                showFileMenu(pos);
+            });
+            return w;
+        };
+        auto *slot = new LazyFileSlot(build, many ? placeholderHeight : 0, content);
+        if (!many || placeholderHeight <= 0) {
+            slot->materialize();
+            if (many) {
+                slot->ensurePolished();
+                placeholderHeight = slot->sizeHint().height();
+            }
+        } else {
+            lazySlots.append(slot);
         }
-        layout->addWidget(w);
+        layout->addWidget(slot);
+        fileSlots.insert(key, slot);
 
         auto *fi = new QListWidgetItem(QStringLiteral("%1   %2").arg(f.code).arg(f.path), m_files);
         fi->setForeground(colorForChangeCode(f.code));
@@ -1140,16 +1294,14 @@ void RepositoryView::showCommit(const QString &commitId)
         fi->setData(FilePathRole, f.path);
         fi->setData(SectionRole, QStringLiteral("commit"));
         fi->setData(CodeRole, QString(f.code));
-        connect(w, &FileDiffWidget::contextMenuRequested, this, [this, key](const QPoint &pos) {
-            selectFileForMenu(key);
-            showFileMenu(pos);
-        });
         fi->setToolTip(QStringLiteral("%1  (+%2 −%3)").arg(describeChangeCode(f.code)).arg(f.additions).arg(f.deletions));
     }
     layout->addStretch(1);
 
     setDetailWidget(content);
-    m_fileWidgets = widgets;
+    m_fileSlots = fileSlots;
+    m_lazySlots = lazySlots;
+    queueMaterializeSlots();
     m_detail->verticalScrollBar()->setValue(0);
 }
 
@@ -1753,11 +1905,13 @@ void RepositoryView::toggleStageSelected()
     }
     if (toStage.isEmpty() && toUnstage.isEmpty())
         return;
-    bool ok = true;
+    QStringList stagePaths, unstagePaths;
     for (const FileRef &f : toStage)
-        ok = m_repo.stage(f.path) && ok;
+        stagePaths << f.path;
     for (const FileRef &f : toUnstage)
-        ok = m_repo.unstage(f.path) && ok;
+        unstagePaths << f.path;
+    bool ok = stagePaths.isEmpty() || m_repo.stagePaths(stagePaths);
+    ok = (unstagePaths.isEmpty() || m_repo.unstagePaths(unstagePaths)) && ok;
     report(ok, tr("preparar o quitar los archivos"));
     reload();
 }
@@ -1808,18 +1962,25 @@ void RepositoryView::discardStagedHunk(const GitRepository::FileChange &file, in
 
 void RepositoryView::stageFiles(const QList<FileRef> &files, bool stage)
 {
-    bool ok = true;
+    QStringList paths;
     for (const FileRef &f : files)
-        ok = (stage ? m_repo.stage(f.path) : m_repo.unstage(f.path)) && ok;
+        paths << f.path;
+    const bool ok = paths.isEmpty() || (stage ? m_repo.stagePaths(paths) : m_repo.unstagePaths(paths));
     report(ok, stage ? tr("preparar") : tr("quitar de preparados"));
     reload();
 }
 
 void RepositoryView::discardFiles(const QList<FileRef> &files)
 {
+    constexpr int kMaxNames = 15;
     QStringList names;
-    for (const FileRef &f : files)
+    for (const FileRef &f : files) {
+        if (names.size() == kMaxNames) {
+            names << tr("… y %1 más").arg(files.size() - kMaxNames);
+            break;
+        }
         names << f.path;
+    }
     const auto answer = QMessageBox::warning(
         this, tr("Descartar cambios"),
         tr("¿Descartar los cambios sin preparar de estos archivos?\n\n%1\n\nEsta acción no se puede deshacer.")

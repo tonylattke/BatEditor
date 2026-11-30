@@ -237,8 +237,9 @@ GitRepository::Status GitRepository::status() const
 
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
     opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
+    // Sin detección de renombrados: con miles de archivos movidos cuesta segundos
     opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS
-        | GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX | GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY;
+        | GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY;
 
     git_status_list *raw = nullptr;
     if (!check(git_status_list_new(&raw, m_repo, &opts), "status"))
@@ -461,9 +462,20 @@ QList<GitRepository::FileChange> diffToChanges(git_diff *diff)
 {
     constexpr int kMaxFiles = 500;
     constexpr int kMaxPatchLines = 4000;
+    // Por encima de tantos añadidos + borrados, comparar contenidos cuesta segundos
+    // (como Git, que se salta la detección completa): solo renombrados exactos
+    constexpr int kMaxSimilarityCandidates = 400;
 
+    int candidates = 0;
+    for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; ++i) {
+        const git_delta_t s = git_diff_get_delta(diff, i)->status;
+        if (s == GIT_DELTA_ADDED || s == GIT_DELTA_DELETED || s == GIT_DELTA_UNTRACKED)
+            ++candidates;
+    }
     git_diff_find_options findOpts = GIT_DIFF_FIND_OPTIONS_INIT;
     findOpts.flags = GIT_DIFF_FIND_RENAMES;
+    if (candidates > kMaxSimilarityCandidates)
+        findOpts.flags |= GIT_DIFF_FIND_EXACT_MATCH_ONLY;
     git_diff_find_similar(diff, &findOpts);
 
     QList<GitRepository::FileChange> result;
@@ -810,28 +822,34 @@ bool GitRepository::checkoutBranch(const QString &branchName)
 
 bool GitRepository::stage(const QString &path)
 {
-    if (!m_repo)
+    return stagePaths({path});
+}
+
+bool GitRepository::stagePaths(const QStringList &paths)
+{
+    if (!m_repo || paths.isEmpty())
         return false;
     git_index *raw = nullptr;
     if (!check(git_repository_index(&raw, m_repo), "index"))
         return false;
     IndexPtr index(raw);
-    const QByteArray p = path.toUtf8();
-    const bool exists = QFileInfo::exists(m_workdir + QLatin1Char('/') + path);
-    const int rc = exists ? git_index_add_bypath(index.get(), p.constData())
-                          : git_index_remove_bypath(index.get(), p.constData());
-    if (!check(rc, "stage"))
-        return false;
-    return check(git_index_write(index.get()), "index write");
+    bool ok = true;   // un archivo que falla no impide preparar los demás
+    for (const QString &path : paths) {
+        const QByteArray p = path.toUtf8();
+        const bool exists = QFileInfo::exists(m_workdir + QLatin1Char('/') + path);
+        const int rc = exists ? git_index_add_bypath(index.get(), p.constData())
+                              : git_index_remove_bypath(index.get(), p.constData());
+        ok = check(rc, "stage") && ok;
+    }
+    return check(git_index_write(index.get()), "index write") && ok;
 }
 
 bool GitRepository::stageAll()
 {
-    const Status st = status();
-    for (const StatusEntry &e : st.unstaged)
-        if (!stage(e.path))
-            return false;
-    return true;
+    QStringList paths;
+    for (const StatusEntry &e : status().unstaged)
+        paths << e.path;
+    return paths.isEmpty() || stagePaths(paths);
 }
 
 bool GitRepository::unstagePaths(const QStringList &paths)

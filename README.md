@@ -200,6 +200,10 @@ repositorio; también en el clic derecho de su pestaña), «Abrir en el editor»
      «Preparar todo» o «Quitar todo». Si un archivo tiene **varios bloques** de diff (`@@`),
      cada bloque muestra **Preparar bloque** / **Descartar bloque** (cambios sin preparar) o
      **Quitar bloque** / **Descartar bloque** (preparados), como en Sublime Merge.
+   - Con **muchos archivos** (más de 40 en una sección o en un commit) los diffs empiezan plegados
+     y se crean al desplazarse hasta ellos, así que miles de cambios no bloquean la interfaz.
+     En ese caso los renombrados solo se detectan si el contenido es idéntico (como hace Git):
+     un archivo movido y editado aparece como borrado + añadido.
    - Las secciones son **listas desplegables**: un clic en la cabecera (▼/▶), en el detalle o en la
      pestaña *Archivos*, la pliega o despliega. El **clic derecho en la cabecera** ofrece:
      - Modificados: preparar N archivos, descartar sus cambios, guardar parche…

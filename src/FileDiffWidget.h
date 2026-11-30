@@ -7,6 +7,7 @@
 
 class QHBoxLayout;
 class QToolButton;
+class QVBoxLayout;
 
 // Vista de solo lectura de un diff: altura ajustada al contenido para que
 // el desplazamiento lo haga el panel que la contiene.
@@ -48,13 +49,18 @@ Q_SIGNALS:
     void hunkDiscardRequested(int index);
     void hunkUnstageRequested(int index);
 
+protected:
+    void showEvent(QShowEvent *e) override;
+
 private:
+    void buildBody();   // el diff se crea al mostrarse desplegado por primera vez
     QWidget *makeHunkBlock(const QString &hunkText, int index);
     GitRepository::FileChange m_change;
     HunkActions m_hunkActions = HunkActions::None;
     QToolButton *m_toggle;
     QHBoxLayout *m_actions;
-    QWidget *m_body;
+    QVBoxLayout *m_layout;
+    QWidget *m_body = nullptr;
     bool m_expanded = false;
 };
 

@@ -658,6 +658,7 @@ EN = {
     'Crear rama y cambiar a ella…': 'Create Branch and Switch to It…',
     'La carpeta abierta no es un repositorio Git': 'The open folder is not a Git repository',
     'Espera a que termine el comando de Git en curso.': 'Wait for the running Git command to finish.',
+    '… y %1 más': '… and %1 more',
 }
 
 # Tabla de atajos (HTML): se traduce por frases

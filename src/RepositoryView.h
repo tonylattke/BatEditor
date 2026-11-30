@@ -10,6 +10,7 @@
 #include <optional>
 
 class FileDiffWidget;
+class LazyFileSlot;
 class QLabel;
 class QListWidget;
 class QProcess;
@@ -62,6 +63,7 @@ Q_SIGNALS:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     // Un archivo seleccionado en la pestaña "Archivos"
@@ -132,6 +134,7 @@ private:
     QStringList mergeableBranches(QStringList *descriptions) const;
 
     void buildUi();
+    void loadWorkingChanges();   // rellena m_stagedChanges y m_unstagedChanges
     void reloadLocations();
     void reloadCommits();
     void showSelection();
@@ -157,6 +160,8 @@ private:
     void renameBranch(const QString &branch);
     void deleteBranch(const QString &branch, const QString &target);
     void scrollToFile(const QString &key);
+    void queueMaterializeSlots();
+    void materializeVisibleSlots();   // crea los diffs de los huecos cerca de la zona visible
     // header: parte fija sobre el detalle (no se desplaza con el scroll), p. ej. el commit
     void setDetailWidget(QWidget *content, QWidget *header = nullptr);
     void report(bool ok, const QString &action);
@@ -178,7 +183,12 @@ private:
     QString m_selectedCommit;            // si no, el commit mostrado
     QString m_commitDraft;               // mensaje de commit en edición
     bool m_filesAreWorking = false;      // la pestaña "Archivos" muestra los cambios actuales
-    QHash<QString, QPointer<FileDiffWidget>> m_fileWidgets;
+    bool m_reloadPending = false;        // reload() pedido mientras la vista estaba oculta
+    QList<GitRepository::FileChange> m_stagedChanges;     // de la última recarga
+    QList<GitRepository::FileChange> m_unstagedChanges;   // incluye los sin seguimiento ('?')
+    QHash<QString, QPointer<LazyFileSlot>> m_fileSlots;   // clave de archivo -> su hueco en el detalle
+    QList<QPointer<LazyFileSlot>> m_lazySlots;            // huecos aún sin diff
+    bool m_materializeQueued = false;
     QSet<QString> m_collapsedSections;   // ids de las secciones plegadas
     QHash<QString, QList<FileRef>> m_sectionFiles;  // archivos de cada sección mostrada
 

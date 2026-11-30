@@ -886,6 +886,8 @@ extern const char *const kSpanishToEnglish[][2] = {
      "discard hunk"},
     {"quitar bloque de preparados",
      "unstage hunk"},
+    {"… y %1 más",
+     "… and %1 more"},
     {"¿Descartar los cambios sin preparar de estos archivos?\n\n%1\n\nEsta acción no se puede deshacer.",
      "Discard the unstaged changes to these files?\n\n%1\n\nThis cannot be undone."},
     {"Borrar archivos",

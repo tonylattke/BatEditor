@@ -211,27 +211,17 @@ private:
     QWidget *m_buttons;
 };
 
-QString hunkButtonStyle()
+// Valor de la propiedad "change" que usa la hoja de estilo global (QLabel#diffCode)
+const char *changeKind(QChar code)
 {
-    const Theme::Colors &c = Theme::colors();
-    return QStringLiteral(
-               "QToolButton {"
-               "  background: rgba(%1, %2, %3, 230);"
-               "  border: 1px solid %4;"
-               "  border-radius: 3px;"
-               "  padding: 3px 8px;"
-               "  color: %5;"
-               "  font-size: 11px;"
-               "}"
-               "QToolButton:hover { background: %6; }"
-               "QToolButton:pressed { background: %7; }")
-        .arg(c.panel.red())
-        .arg(c.panel.green())
-        .arg(c.panel.blue())
-        .arg(c.border.name())
-        .arg(c.foreground.name())
-        .arg(c.backgroundAlt.name())
-        .arg(c.border.name());
+    switch (code.toLatin1()) {
+    case 'A':
+    case '?': return "added";
+    case 'D':
+    case 'U': return "removed";
+    case 'R': return "renamed";
+    default: return "modified";
+    }
 }
 
 } // namespace
@@ -248,16 +238,15 @@ FileDiffWidget::FileDiffWidget(const GitRepository::FileChange &change, QWidget 
     m_toggle = new QToolButton(header);
     m_toggle->setAutoRaise(true);
     m_toggle->setFixedWidth(22);
-    m_toggle->setStyleSheet(QStringLiteral("QToolButton { padding:0px; border:none; background:transparent; color:%1; }")
-                                .arg(Theme::colors().muted.name()));
+    m_toggle->setObjectName(QStringLiteral("diffToggle"));   // estilos en Theme::apply
     connect(m_toggle, &QToolButton::clicked, this, [this] { setExpanded(!m_expanded); });
 
     auto *code = new QLabel(QString(change.code == QLatin1Char('?') ? QLatin1Char('U') : change.code), header);
     code->setToolTip(describeChangeCode(change.code));
     code->setAlignment(Qt::AlignCenter);
     code->setFixedWidth(20);
-    code->setStyleSheet(QStringLiteral("color:%1; background:%2; border-radius:3px; font-weight:bold;")
-                            .arg(c.background.name(), colorForChangeCode(change.code).name()));
+    code->setObjectName(QStringLiteral("diffCode"));
+    code->setProperty("change", QString::fromLatin1(changeKind(change.code)));
 
     QString pathText = change.path.toHtmlEscaped();
     const int slash = change.path.lastIndexOf(QLatin1Char('/'));
@@ -293,7 +282,19 @@ FileDiffWidget::FileDiffWidget(const GitRepository::FileChange &change, QWidget 
     hl->addSpacing(8);
     hl->addLayout(m_actions);
 
-    // Cuerpo
+    m_layout = new QVBoxLayout(this);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(0);
+    m_layout->addWidget(header);
+
+    const int patchLines = int(change.patch.count(QLatin1Char('\n')));
+    setExpanded(patchLines < 400);
+}
+
+void FileDiffWidget::buildBody()
+{
+    const Theme::Colors &c = Theme::colors();
+    const GitRepository::FileChange &change = m_change;
     m_body = new QWidget(this);
     auto *bl = new QVBoxLayout(m_body);
     bl->setContentsMargins(0, 0, 0, 0);
@@ -309,7 +310,7 @@ FileDiffWidget::FileDiffWidget(const GitRepository::FileChange &change, QWidget 
         bl->addWidget(msg);
     } else {
         const QStringList hunks = GitRepository::splitPatchHunks(change.patch);
-        if (hunkActions == HunkActions::None || hunks.isEmpty()) {
+        if (m_hunkActions == HunkActions::None || hunks.isEmpty()) {
             auto *view = new DiffTextView(m_body);
             view->setDiffText(change.patch);
             bl->addWidget(view);
@@ -323,15 +324,15 @@ FileDiffWidget::FileDiffWidget(const GitRepository::FileChange &change, QWidget 
             bl->addWidget(more);
         }
     }
+    m_layout->addWidget(m_body);
+    m_body->show();
+}
 
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-    layout->addWidget(header);
-    layout->addWidget(m_body);
-
-    const int patchLines = int(change.patch.count(QLatin1Char('\n')));
-    setExpanded(patchLines < 400);
+void FileDiffWidget::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    if (m_expanded && !m_body)
+        buildBody();
 }
 
 QToolButton *FileDiffWidget::addAction(const QString &text, const QString &toolTip)
@@ -346,7 +347,10 @@ QToolButton *FileDiffWidget::addAction(const QString &text, const QString &toolT
 void FileDiffWidget::setExpanded(bool expanded)
 {
     m_expanded = expanded;
-    m_body->setVisible(expanded);
+    if (m_body)
+        m_body->setVisible(expanded);
+    else if (expanded && isVisible())
+        buildBody();
     m_toggle->setText(expanded ? QStringLiteral("▾") : QStringLiteral("▸"));
 }
 
@@ -359,12 +363,11 @@ QWidget *FileDiffWidget::makeHunkBlock(const QString &hunkText, int index)
     outer->addWidget(pane);
 
     if (m_hunkActions != HunkActions::None) {
-        const QString style = hunkButtonStyle();
         auto addBtn = [&](const QString &text, const QString &tip, void (FileDiffWidget::*signal)(int)) {
             auto *b = new QToolButton(pane);
             b->setText(text);
             b->setToolTip(tip);
-            b->setStyleSheet(style);
+            b->setObjectName(QStringLiteral("hunkButton"));
             b->setAutoRaise(false);
             connect(b, &QToolButton::clicked, this, [this, index, signal] { (this->*signal)(index); });
             pane->buttonLayout()->addWidget(b);

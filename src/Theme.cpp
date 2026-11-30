@@ -366,7 +366,27 @@ void apply(QApplication &app)
         QComboBox QAbstractItemView { background: %8; color: %5; selection-background-color: %7; }
     )")
         .arg(c.border.name(), c.backgroundAlt.name(), c.muted.name(), c.background.name(),
-             c.foreground.name(), c.accent.name(), c.selection.name(), c.panel.name()));
+             c.foreground.name(), c.accent.name(), c.selection.name(), c.panel.name())
+        // Cabeceras y botones de bloque de FileDiffWidget: aquí y no por widget, porque
+        // una hoja propia en cada uno de miles de archivos cambiados es muy lenta
+        + QStringLiteral(R"(
+        QToolButton#diffToggle { padding: 0px; border: none; background: transparent; color: %1; }
+        QLabel#diffCode { color: %2; background: %3; border-radius: 3px; font-weight: bold; }
+        QLabel#diffCode[change="added"] { background: %4; }
+        QLabel#diffCode[change="removed"] { background: %5; }
+        QLabel#diffCode[change="renamed"] { background: %6; }
+        QToolButton#hunkButton { background: rgba(%7, 230); border: 1px solid %8; border-radius: 3px;
+            padding: 3px 8px; color: %9; font-size: 11px; }
+    )")
+              .arg(c.muted.name(), c.background.name(), c.modified.name(), c.added.name(), c.removed.name(),
+                   c.type.name(),
+                   QStringLiteral("%1, %2, %3").arg(c.panel.red()).arg(c.panel.green()).arg(c.panel.blue()),
+                   c.border.name(), c.foreground.name())
+        + QStringLiteral(R"(
+        QToolButton#hunkButton:hover { background: %1; }
+        QToolButton#hunkButton:pressed { background: %2; }
+    )")
+              .arg(c.backgroundAlt.name(), c.border.name()));
 }
 
 } // namespace Theme

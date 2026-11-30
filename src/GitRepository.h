@@ -129,8 +129,10 @@ public:
 
     // --- Acciones ---
     bool stage(const QString &path);
+    bool stagePaths(const QStringList &paths);     // una sola escritura del índice
     bool stageAll();
     bool unstage(const QString &path);
+    bool unstagePaths(const QStringList &paths);
     bool unstageAll();
     bool discard(const QString &path);
     bool discardAll();   // índice y directorio de trabajo como HEAD (git reset --hard); no toca los sin seguimiento
@@ -144,7 +146,6 @@ public:
 
 private:
     bool check(int result, const char *what) const;
-    bool unstagePaths(const QStringList &paths);
 
     git_repository *m_repo = nullptr;
     QString m_workdir;
