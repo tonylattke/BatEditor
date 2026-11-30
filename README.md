@@ -277,7 +277,9 @@ escribiendo, Enter ejecuta y Esc cierra:
 El clic derecho en las ubicaciones también permite fusionar una rama en la actual, hacer fetch
 de un remoto concreto y, en las ramas locales, **renombrar** (`git branch -m`) y **eliminar**.
 Eliminar usa `git branch -d` si la rama ya está en la rama actual; si tiene commits propios, avisa
-de que dejarán de verse y usa `-D`. La rama actual no se puede eliminar. Estas operaciones usan **tu programa `git`**, así que funcionan con tus
+de que dejarán de verse y usa `-D`. La rama actual no se puede eliminar. En las ramas remotas,
+«Eliminar «rama» en «origin»…» la **borra en el servidor** (`git push origin --delete rama`, tras
+confirmarlo); la rama local, si existe, no se toca. Estas operaciones usan **tu programa `git`**, así que funcionan con tus
 credenciales de siempre (Git Credential Manager, claves SSH). Se ejecutan en segundo plano sin
 abrir consolas, con una barra que muestra el progreso. Si algo falla, la barra se queda en rojo
 con la línea del error y el botón «Ver salida».

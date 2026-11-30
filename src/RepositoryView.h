@@ -160,6 +160,7 @@ private:
     void openWorktreeTerminal(const QString &path);
     void renameBranch(const QString &branch);
     void deleteBranch(const QString &branch, const QString &target);
+    void deleteRemoteBranch(const QString &remoteBranch, const QString &remote);   // git push <remote> --delete
     void scrollToFile(const QString &key);
     void queueMaterializeSlots();
     void materializeVisibleSlots();   // crea los diffs de los huecos cerca de la zona visible

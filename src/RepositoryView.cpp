@@ -1630,6 +1630,17 @@ void RepositoryView::showLocationMenu(const QPoint &pos)
             remove->setToolTip(tr("No se puede eliminar la rama actual: cambia antes a otra."));
         }
     }
+    // Rama remota: borrarla en el servidor (no la HEAD simbólica "origin/HEAD")
+    if (kind == RefRemoteBranch) {
+        const QString remote = item->data(0, RemoteRole).toString();
+        const QString branch = name.mid(remote.size() + 1);
+        if (!remote.isEmpty() && !branch.isEmpty() && branch != QLatin1String("HEAD")) {
+            menu.addSeparator();
+            QAction *remove = menu.addAction(tr("Eliminar «%1» en «%2»…").arg(branch, remote), this,
+                                             [this, name, remote] { deleteRemoteBranch(name, remote); });
+            remove->setEnabled(!isBusy());
+        }
+    }
     if (!menu.isEmpty())
         menu.addSeparator();
     if (!target.isEmpty()) {
@@ -1668,6 +1679,28 @@ void RepositoryView::deleteBranch(const QString &branch, const QString &target)
         return;
     const QString flag = merged ? QStringLiteral("-d") : QStringLiteral("-D");
     runGit({QStringLiteral("branch"), flag, branch}, QStringLiteral("git branch %1 %2").arg(flag, branch));
+}
+
+// Borra la rama en el remoto (git push <remote> --delete <rama>), tras confirmarlo:
+// afecta a todos los que usan ese repositorio
+void RepositoryView::deleteRemoteBranch(const QString &remoteBranch, const QString &remote)
+{
+    const QString branch = remoteBranch.mid(remote.size() + 1);
+    QString text = tr("¿Eliminar la rama «%1» en el remoto «%2»?\n\n"
+                      "Se borra en el servidor para todos los que usan este repositorio "
+                      "(git push %2 --delete %1). Tu rama local, si existe, no se toca.")
+                       .arg(branch, remote);
+    if (m_repo.upstreamName() == remoteBranch)
+        text += QStringLiteral("\n\n") + tr("Es la rama remota que sigue tu rama actual («%1»).").arg(m_repo.branchName());
+    QMessageBox box(QMessageBox::Warning, tr("Eliminar rama remota"), text, QMessageBox::NoButton, this);
+    QPushButton *remove = box.addButton(tr("Eliminar en el remoto"), QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != remove)
+        return;
+    runGit({QStringLiteral("push"), QStringLiteral("--progress"), remote, QStringLiteral("--delete"), branch},
+           QStringLiteral("git push %1 --delete %2").arg(remote, branch));
 }
 
 void RepositoryView::checkout(const QString &branch)

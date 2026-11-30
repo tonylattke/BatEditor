@@ -661,6 +661,11 @@ EN = {
     '… y %1 más': '… and %1 more',
     'El repositorio no tiene ningún remoto configurado.': 'The repository has no remote configured.',
     'La rama «%1» no tiene rama remota: se publica con --set-upstream': 'Branch “%1” has no upstream: publishing it with --set-upstream',
+    'Eliminar «%1» en «%2»…': 'Delete "%1" on "%2"…',
+    '¿Eliminar la rama «%1» en el remoto «%2»?\n\nSe borra en el servidor para todos los que usan este repositorio (git push %2 --delete %1). Tu rama local, si existe, no se toca.': 'Delete branch "%1" on remote "%2"?\n\nIt is deleted on the server for everyone using this repository (git push %2 --delete %1). Your local branch, if any, is not touched.',
+    'Es la rama remota que sigue tu rama actual («%1»).': 'It is the remote branch your current branch ("%1") tracks.',
+    'Eliminar rama remota': 'Delete Remote Branch',
+    'Eliminar en el remoto': 'Delete on Remote',
 }
 
 # Tabla de atajos (HTML): se traduce por frases
