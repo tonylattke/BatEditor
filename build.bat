@@ -2,7 +2,7 @@
 rem ===========================================================================
 rem  BatCode - compilacion en Windows con Visual Studio 2022
 rem
-rem  Uso:   build.bat [Release^|Debug] [--clean] [--no-pause]
+rem  Uso:   build.bat [Release^|Debug] [--clean] [--no-pause] [--no-claude]
 rem
 rem  Lo que hace (solo la primera vez descarga cosas):
 rem    1. Carga el entorno de Visual Studio (MSVC x64) con vswhere
@@ -11,7 +11,9 @@ rem    3. Busca Qt 6 (variable QT_DIR, C:\Qt\6.x\msvc2022_64 o .deps\Qt);
 
 rem       si no lo encuentra, lo descarga con aqtinstall en .deps\Qt
 rem    4. Configura y compila con CMake + Ninja en build\windows
-rem    5. Copia las DLL de Qt junto al ejecutable (windeployqt)
+rem    5. Copia las DLL de Qt junto al ejecutable (windeployqt, incluye Qt6Network)
+rem    6. Instala Claude Code si falta (la CLI que usa el panel Chat; se salta
+rem       con --no-claude)
 rem
 rem  Variables opcionales:
 rem    QT_DIR       carpeta de Qt para MSVC (p. ej. C:\Qt\6.8.3\msvc2022_64)
@@ -26,6 +28,7 @@ cd /d "%ROOT%"
 set "CONFIG=Release"
 set "CLEAN=0"
 set "PAUSE_AT_END=0"
+set "NO_CLAUDE=0"
 rem Si se abrio con doble clic (cmd /c ...), espera una tecla al final para poder leer el resultado
 set "BATCODE_CMDLINE=%cmdcmdline%"
 if /i not "!BATCODE_CMDLINE:/c =!"=="!BATCODE_CMDLINE!" set "PAUSE_AT_END=1"
@@ -34,6 +37,7 @@ for %%A in (%*) do (
     if /i "%%~A"=="Release"    set "CONFIG=Release"
     if /i "%%~A"=="--clean"    set "CLEAN=1"
     if /i "%%~A"=="--no-pause" set "PAUSE_AT_END=0"
+    if /i "%%~A"=="--no-claude" set "NO_CLAUDE=1"
 )
 
 set "DEPS=%ROOT%\.deps"
@@ -49,7 +53,7 @@ echo.
 rem ---------------------------------------------------------------------------
 rem 1) Visual Studio
 rem ---------------------------------------------------------------------------
-echo [1/5] Buscando Visual Studio...
+echo [1/6] Buscando Visual Studio...
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" (
     echo ERROR: no se encontro vswhere.exe. Instala Visual Studio 2022 con
@@ -88,7 +92,7 @@ rem ---------------------------------------------------------------------------
 rem 2) vcpkg + libgit2
 rem ---------------------------------------------------------------------------
 echo.
-echo [2/5] Preparando vcpkg...
+echo [2/6] Preparando vcpkg...
 if not exist "%DEPS%" mkdir "%DEPS%"
 rem Se usa una copia propia de vcpkg (la integrada en Visual Studio exige una "baseline")
 set "VCPKG_ROOT=%DEPS%\vcpkg"
@@ -130,7 +134,7 @@ rem ---------------------------------------------------------------------------
 rem 3) Qt 6
 rem ---------------------------------------------------------------------------
 echo.
-echo [3/5] Buscando Qt 6...
+echo [3/6] Buscando Qt 6...
 set "QTDIR_FOUND="
 if defined QT_DIR if exist "%QT_DIR%\bin\qmake.exe" set "QTDIR_FOUND=%QT_DIR%"
 if not defined QTDIR_FOUND if exist "%DEPS%\Qt\%QT_VERSION%\%QT_SUBDIR%\bin\qmake.exe" set "QTDIR_FOUND=%DEPS%\Qt\%QT_VERSION%\%QT_SUBDIR%"
@@ -166,7 +170,7 @@ rem ---------------------------------------------------------------------------
 rem 4) CMake: configurar y compilar
 rem ---------------------------------------------------------------------------
 echo.
-echo [4/5] Compilando...
+echo [4/6] Compilando...
 rem Windows no deja sobrescribir un .exe en uso: si BatCode esta abierto se le pide
 rem que se cierre de forma normal (como al pulsar la X; pregunta si hay cambios sin guardar)
 tasklist /FI "IMAGENAME eq BatCode.exe" /NH 2>nul | find /I "BatCode.exe" >nul
@@ -215,7 +219,7 @@ rem ---------------------------------------------------------------------------
 rem 5) DLL de Qt junto al ejecutable
 rem ---------------------------------------------------------------------------
 echo.
-echo [5/5] Copiando las bibliotecas de Qt...
+echo [5/6] Copiando las bibliotecas de Qt...
 set "DEPLOY_MODE=--release"
 if /i "%CONFIG%"=="Debug" set "DEPLOY_MODE=--debug"
 "%QTDIR_FOUND%\bin\windeployqt.exe" %DEPLOY_MODE% --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "%BUILD_DIR%\BatCode.exe" >nul
@@ -223,6 +227,34 @@ if not "%ERRORLEVEL%"=="0" (
     echo ERROR: windeployqt fallo.
     goto :fail
 )
+
+rem ---------------------------------------------------------------------------
+rem 6) Claude Code: la CLI con la que el panel Chat habla con Claude (tu suscripcion)
+rem ---------------------------------------------------------------------------
+echo.
+echo [6/6] Claude Code...
+set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+if "%NO_CLAUDE%"=="1" (
+    echo       Omitido ^(--no-claude^)
+    goto :claude_done
+)
+where claude >nul 2>&1
+if not errorlevel 1 (
+    for /f "delims=" %%V in ('claude --version 2^>nul') do echo       Claude Code %%V
+    goto :claude_check
+)
+echo       No esta instalado: instalando con el instalador oficial ^(sin permisos de administrador^)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex"
+where claude >nul 2>&1
+if errorlevel 1 (
+    echo AVISO: no se pudo instalar Claude Code. BatCode funciona igual; el panel Chat ofrecera instalarlo.
+    goto :claude_done
+)
+:claude_check
+rem "call" por si claude es un .cmd de npm (sin call, terminaria este script)
+call claude auth status >nul 2>&1
+if errorlevel 1 echo       La primera vez, inicia sesion desde el panel Chat de BatCode ^(boton Chat ^> Iniciar sesion^).
+:claude_done
 
 echo.
 echo ==== Listo: %BUILD_DIR%\BatCode.exe ====

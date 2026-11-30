@@ -2,11 +2,12 @@
 # =============================================================================
 #  BatCode - compilación en Linux
 #
-#  Uso:   ./build.sh [release|debug] [--clean] [--install-deps]
+#  Uso:   ./build.sh [release|debug] [--clean] [--install-deps] [--no-claude]
 #
 #    --install-deps   instala con sudo las dependencias que falten
 #                     (apt, dnf, pacman o zypper)
 #    --clean          borra build/linux antes de compilar
+#    --no-claude      no instala Claude Code (la CLI que usa el panel Chat)
 #
 #  Variables opcionales:
 #    QT_DIR   carpeta de una instalación de Qt 6 (p. ej. ~/Qt/6.8.3/gcc_64)
@@ -18,6 +19,7 @@ BUILD_DIR="$ROOT/build/linux"
 CONFIG=Release
 CLEAN=0
 INSTALL_DEPS=0
+NO_CLAUDE=0
 
 for arg in "$@"; do
     case "${arg,,}" in
@@ -25,13 +27,15 @@ for arg in "$@"; do
         debug) CONFIG=Debug ;;
         --clean) CLEAN=1 ;;
         --install-deps) INSTALL_DEPS=1 ;;
-        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        --no-claude) NO_CLAUDE=1 ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
         *) echo "Argumento desconocido: $arg" >&2; exit 2 ;;
     esac
 done
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 err()  { printf '\033[31mERROR:\033[0m %s\n' "$*" >&2; }
+warn() { printf '\033[33mAVISO:\033[0m %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 bold "==== BatCode: compilación $CONFIG para Linux ===="
@@ -39,13 +43,14 @@ bold "==== BatCode: compilación $CONFIG para Linux ===="
 # -----------------------------------------------------------------------------
 # 1) Dependencias
 # -----------------------------------------------------------------------------
-bold "[1/4] Comprobando dependencias..."
+bold "[1/5] Comprobando dependencias..."
 
 has_qt6() {
     [[ -n "${QT_DIR:-}" && -d "${QT_DIR}/lib/cmake/Qt6" ]] && return 0
-    have pkg-config && pkg-config --exists Qt6Widgets 2>/dev/null && return 0
+    # Widgets para la interfaz y Network para el servidor MCP de BatCode
+    have pkg-config && pkg-config --exists Qt6Widgets Qt6Network 2>/dev/null && return 0
     for d in /usr/lib/cmake/Qt6 /usr/lib/*/cmake/Qt6 /usr/lib64/cmake/Qt6 /usr/local/lib/cmake/Qt6; do
-        [[ -f "$d/Qt6Config.cmake" ]] && [[ -d "$(dirname "$d")/Qt6Widgets" ]] && return 0
+        [[ -f "$d/Qt6Config.cmake" ]] && [[ -d "$(dirname "$d")/Qt6Widgets" ]] && [[ -d "$(dirname "$d")/Qt6Network" ]] && return 0
     done
     return 1
 }
@@ -85,7 +90,7 @@ if ((${#missing[@]})); then
     err "faltan dependencias: ${missing[*]}"
     if [[ -z "$pm" ]]; then
         echo "Instala con el gestor de paquetes de tu distribución: CMake, un compilador C++17,"
-        echo "Qt 6 (módulo Widgets, paquete de desarrollo) y libgit2 (paquete de desarrollo)."
+        echo "Qt 6 (módulos Widgets y Network, paquete de desarrollo) y libgit2 (paquete de desarrollo)."
         exit 1
     fi
     if ((INSTALL_DEPS)); then
@@ -111,7 +116,7 @@ echo "      CMake $(cmake --version | head -n1 | awk '{print $3}')"
 # -----------------------------------------------------------------------------
 # 2) Configurar
 # -----------------------------------------------------------------------------
-bold "[2/4] Configurando..."
+bold "[2/5] Configurando..."
 if ((CLEAN)) && [[ -d "$BUILD_DIR" ]]; then
     echo "      Limpiando $BUILD_DIR"
     rm -rf "$BUILD_DIR"
@@ -128,7 +133,7 @@ cmake "${cmake_args[@]}"
 # -----------------------------------------------------------------------------
 # 3) Compilar
 # -----------------------------------------------------------------------------
-bold "[3/4] Compilando..."
+bold "[3/5] Compilando..."
 jobs="$(nproc 2>/dev/null || echo 2)"
 cmake --build "$BUILD_DIR" --parallel "$jobs"
 
@@ -136,16 +141,49 @@ cmake --build "$BUILD_DIR" --parallel "$jobs"
 # 4) Registrar en el escritorio (solo para el usuario actual)
 # -----------------------------------------------------------------------------
 # GNOME y otros escritorios toman el icono del .desktop, no de la ventana
-bold "[4/4] Registrando icono y lanzador..."
+bold "[4/5] Registrando icono y lanzador..."
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 ICON_DIR="$DATA_HOME/icons/hicolor/256x256/apps"
 APPS_DIR="$DATA_HOME/applications"
 mkdir -p "$ICON_DIR" "$APPS_DIR"
 cp "$ROOT/assets/logo.png" "$ICON_DIR/batcode.png"
-sed "s|^Exec=.*|Exec=\"$BUILD_DIR/BatCode\" %F|" "$ROOT/assets/batcode.desktop" > "$APPS_DIR/batcode.desktop"
+# PATH con ~/.local/bin: al lanzarlo desde el menú, BatCode encuentra el "claude" del instalador oficial
+DESKTOP_PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+sed "s|^Exec=.*|Exec=env \"PATH=$DESKTOP_PATH\" \"$BUILD_DIR/BatCode\" %F|" "$ROOT/assets/batcode.desktop" > "$APPS_DIR/batcode.desktop"
 have update-desktop-database && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 have gtk-update-icon-cache && gtk-update-icon-cache -q -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
 echo "      $APPS_DIR/batcode.desktop"
 
+# -----------------------------------------------------------------------------
+# 5) Claude Code: la CLI con la que el panel Chat habla con Claude (tu suscripción)
+# -----------------------------------------------------------------------------
+bold "[5/5] Claude Code..."
+export PATH="$HOME/.local/bin:$PATH"
+claude_ready=0
+if ((NO_CLAUDE)); then
+    echo "      Omitido (--no-claude)"
+elif have claude; then
+    echo "      $(claude --version 2>/dev/null | head -n1) en $(command -v claude)"
+elif have curl; then
+    echo "      No está instalado: instalando con el instalador oficial (sin sudo, en ~/.local/bin)..."
+    if curl -fsSL https://claude.ai/install.sh | bash; then
+        hash -r
+        have claude && echo "      Instalado: $(claude --version 2>/dev/null | head -n1)"
+    else
+        warn "no se pudo instalar Claude Code. BatCode funciona igual; el panel Chat ofrecerá instalarlo."
+    fi
+else
+    warn "falta curl para instalar Claude Code. Instálalo a mano: curl -fsSL https://claude.ai/install.sh | bash"
+fi
+if ! ((NO_CLAUDE)) && have claude; then
+    if claude auth status >/dev/null 2>&1; then
+        claude_ready=1
+    else
+        echo "      La primera vez, inicia sesión desde el panel Chat de BatCode (botón «Chat» › Iniciar sesión)."
+    fi
+fi
+
 bold "==== Listo: $BUILD_DIR/BatCode ===="
 echo "     Ejecútalo con ./run.sh"
+((claude_ready)) && echo "     Claude Code listo: abre el chat con el botón «Chat» o Ctrl+Alt+I."
+exit 0

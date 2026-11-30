@@ -8,7 +8,9 @@ editar con cursores múltiples y, en el modo Git, revisar el historial y los dif
 > modernos, sin código ni recursos de ninguna otra aplicación.
 
 BatCode tiene **dos modos**. Se cambia de uno a otro con el interruptor **[ ✎ Editor | ⎇ Git ]**
-de la esquina superior derecha, o con `Ctrl+Shift+Tab` (alterna entre los dos).
+de la esquina superior derecha, o con `Ctrl+Shift+Tab` (alterna entre los dos). En el modo editor,
+el botón **✦ Chat** abre un panel para trabajar con **Claude** sobre el proyecto abierto
+(ver [Chat con Claude](#chat-con-claude)).
 
 | Modo editor | Modo Git |
 |---|---|
@@ -29,6 +31,7 @@ La ventana de Preferencias también permite elegir:
 | General | Idioma: English / Español |
 | Editor | Tamaño de fuente, sangría (espacios), ajuste de línea y números de línea |
 | Git | La opción que ejecutan los botones Pull (`pull`, `--ff-only`, `--rebase`, `--rebase --autostash`) y Push (`push`, `--follow-tags`) |
+| Chat con Claude | Ruta del ejecutable `claude` (vacío = el que instalan los scripts) |
 
 **Cómo se traduce.** Los textos del código están en español (`tr("…")`), y la traducción al
 inglés está compilada dentro del programa (`src/I18nTable.cpp`), así que no hacen falta archivos
@@ -277,6 +280,97 @@ con la línea del error y el botón «Ver salida».
 
 La sesión recuerda el modo, la carpeta, los archivos y los repositorios abiertos.
 
+## Chat con Claude
+
+El botón **✦ Chat**, a la izquierda de **[ Editor | Git ]** (solo en el modo editor), o
+`Ctrl+Alt+I`, muestra u oculta un panel a la derecha del editor para trabajar con **Claude** sobre
+**cualquier carpeta abierta**, sin abrir Claude Code ni una terminal. El panel se puede
+redimensionar y recuerda su ancho.
+
+**Cómo funciona.** BatCode ejecuta oculta, en segundo plano, la CLI de **Claude Code** (`claude`)
+con tu cuenta de Claude (**Pro o Max**): no hacen falta claves de API. Cada chat es un proceso
+`claude` que trabaja en la carpeta abierta (si no hay carpeta, en la del archivo activo) y recibe
+instrucciones para usar las herramientas de BatCode (ver
+[Servidor MCP de BatCode](#servidor-mcp-de-batcode)).
+
+**Requisitos y primer inicio de sesión.**
+
+1. Los scripts de compilación instalan Claude Code si falta (`build.sh` / `build.bat`, ver
+   [Compilar y ejecutar](#compilar-y-ejecutar)). Si no está, el panel ofrece «Instalar Claude Code».
+2. La primera vez, el panel muestra **Iniciar sesión**: se abre una terminal con
+   `claude auth login`, que abre el navegador. Al terminar, el panel lo detecta solo.
+3. **⋯ › Cuenta** muestra la cuenta, la suscripción y la versión, y permite cerrar la sesión.
+
+**Modos** (botón de la caja de entrada, o `Mayús+Tab` para alternar):
+
+| Modo | Qué hace |
+|---|---|
+| **Agent** | Edita archivos (los cambios se aceptan solos) y pide permiso en el chat para ejecutar comandos, usar la web o servidores MCP externos: **Permitir**, **Permitir siempre en este chat** (por herramienta o por prefijo de comando, p. ej. `git status`) o **Denegar** con un motivo. |
+| **Ask** | Solo lectura: lee, busca y responde, sin editar ni ejecutar comandos. |
+| **Plan** | Investiga y propone un plan. El plan aparece en una tarjeta con **Construir** (lo aprueba y pasa a Agent) o **Seguir planificando** (con un comentario). |
+
+**Modelo y esfuerzo.** El botón «Opus 5.5 · Medio ⌄» tiene tres submenús:
+
+- **Esfuerzo**: bajo, medio, alto, muy alto o máximo.
+- **Modelo**: los de tu cuenta (si la CLI los informa) o los alias Por defecto, Opus, Sonnet, Haiku,
+  Fable, Opus Plan y las variantes de 1M de contexto, más «Otro modelo…» para escribir un nombre.
+- **Contexto**: activar el contexto automático y mencionar archivos (`@ruta`).
+
+Cambiar de modelo, esfuerzo o modo con el chat parado no pierde la conversación: el proceso se
+relanza con `--resume`.
+
+**Contexto automático** (botón ◎, activo por defecto): cada mensaje lleva la ruta del archivo
+activo, la línea del cursor y la **selección con sus líneas**, como en Cursor. Encima de la caja se
+ve qué se enviará (📎 `MainWindow.cpp:120-140`).
+
+**Mensajes.** Las respuestas se ven en Markdown mientras se escriben. Las herramientas aparecen como
+filas plegables («Leer `src/x.cpp`», «Ejecutar `git status`», «BatCode · get_active_editor») y las
+ediciones con un mini diff. Al final de cada respuesta se indican la duración, el coste y los tokens.
+`Enter` envía, `Mayús+Enter` hace salto de línea y `Esc` (o ■) detiene a Claude.
+
+**Varios chats por proyecto.** Puedes tener varias pestañas de chat trabajando a la vez («+»), con
+título renombrable (doble clic). **≡ Historial** reabre los chats anteriores del proyecto. Los chats
+se guardan por carpeta en la carpeta de datos de BatCode (`chats/<hash de la carpeta>/`), y al abrir
+otra carpeta el panel muestra los de esa. Las pestañas abiertas se restauran al volver a abrir BatCode.
+
+Cuando Claude edita archivos, las pestañas abiertas sin cambios se recargan y el modo Git se actualiza.
+
+## Servidor MCP de BatCode
+
+BatCode incluye un servidor **MCP** (Model Context Protocol, transporte HTTP) para que Claude vea
+el editor y no solo el disco. Escucha **solo en `127.0.0.1`** (puerto 8770, o el siguiente libre),
+exige un **token** (`Authorization: Bearer …`, guardado en la configuración de BatCode) y rechaza
+peticiones de páginas web que no sean locales (cabecera `Origin`).
+
+| Herramienta | Qué hace |
+|---|---|
+| `get_workspace` | Carpeta abierta, pestañas (con cambios sin guardar), archivo activo y rama de Git |
+| `get_active_editor` | Archivo activo, lenguaje, cursor, líneas visibles y la selección con su texto y líneas |
+| `get_editor_text` | Texto de un archivo **con los cambios sin guardar** (opcionalmente un rango de líneas) |
+| `open_file` | Abre un archivo en BatCode, opcionalmente en una línea y columna |
+| `select_range` | Selecciona unas líneas para enseñártelas |
+| `get_git_status` | Rama, remoto, adelantados/atrasados y archivos preparados y sin preparar |
+| `get_git_diff` | Diff de los cambios (o de los preparados), de todo o de un archivo |
+
+Los chats de BatCode lo usan sin pedir permiso. Para usarlo **desde otro cliente** (Claude Code en
+una terminal, Claude Desktop, Cursor…), **⋯ › Usar BatCode desde otro cliente…** copia la entrada
+para un `.mcp.json` o el comando:
+
+```bash
+claude mcp add --transport http batcode http://127.0.0.1:8770/mcp --header "Authorization: Bearer <token>"
+```
+
+Las herramientas actúan sobre la ventana activa de BatCode, que tiene que estar abierto.
+
+## Unreal MCP
+
+Si el proyecto tiene un `.mcp.json` (por ejemplo, el que crea el plugin **Unreal MCP** de Unreal
+Editor), sus servidores se suman a cada chat (**⋯ › Servidores MCP › Usar el .mcp.json del
+proyecto**, activo por defecto). También puedes activar **Conectar Unreal Editor (Unreal MCP)** y
+cambiar su URL (por defecto `http://127.0.0.1:8000/mcp`); solo se añade si el `.mcp.json` no la trae
+ya. Encima de la conversación, un indicador muestra el estado de cada servidor MCP (verde conectado,
+rojo con error); si Unreal no responde, abre Unreal Editor con el plugin Unreal MCP activado.
+
 ## Compilar y ejecutar
 
 Hay un script para compilar y otro para ejecutar en cada sistema:
@@ -288,7 +382,9 @@ Hay un script para compilar y otro para ejecutar en cada sistema:
 
 `run.bat` y `run.sh` compilan primero si el ejecutable no existe **o si cambiaste algo** en
 `src/`, `CMakeLists.txt` o `vcpkg.json`, y después abren BatCode. Puedes pasarles archivos o una
-carpeta para abrir: `run.bat F:\mi-proyecto`.
+carpeta para abrir: `run.bat F:\mi-proyecto`. También añaden `~/.local/bin`
+(`%USERPROFILE%\.local\bin` en Windows) al PATH, donde se instala Claude Code, y avisan si no lo
+encuentran: el editor funciona igual y el panel Chat ofrecerá instalarlo.
 
 ### Windows (`build.bat`)
 
@@ -301,17 +397,19 @@ Se puede ejecutar con doble clic o desde una consola. El script hace todo lo dem
 3. Busca **Qt 6** en `QT_DIR`, en `C:\Qt\6.*\msvc2022_64` o en `.deps\Qt`. Si no lo
    encuentra, descarga Qt 6.8.3 con *aqtinstall* en `.deps\Qt` (unos 300 MB, una sola vez).
 4. Configura y compila con CMake y Ninja en `build\windows`.
-5. Copia junto a `BatCode.exe` las DLL de Qt (`windeployqt`) y las de libgit2.
+5. Copia junto a `BatCode.exe` las DLL de Qt (`windeployqt`, incluida `Qt6Network.dll`) y las de libgit2.
+6. **Claude Code**: si no encuentra `claude`, lo instala con el instalador oficial
+   (`irm https://claude.ai/install.ps1 | iex`, sin permisos de administrador).
 
-Opciones: `build.bat Debug`, `build.bat --clean` (borra `build\windows` antes) y
-`build.bat --no-pause`. Para usar tu propio Qt: `set QT_DIR=C:\Qt\6.8.3\msvc2022_64`.
+Opciones: `build.bat Debug`, `build.bat --clean` (borra `build\windows` antes),
+`build.bat --no-pause` y `build.bat --no-claude` (no instala Claude Code). Para usar tu propio Qt: `set QT_DIR=C:\Qt\6.8.3\msvc2022_64`.
 
 La primera compilación tarda unos minutos (vcpkg y Qt); las siguientes solo recompilan lo que
 cambió. Todo lo descargado queda en `.deps\` y `build\`, que Git ignora.
 
 ### Linux (`build.sh`)
 
-Necesitas CMake, un compilador C++17, Qt 6 (Widgets) y libgit2. Si falta algo, el script te dice
+Necesitas CMake, un compilador C++17, Qt 6 (Widgets y Network) y libgit2. Si falta algo, el script te dice
 qué instalar, o lo instala él con `./build.sh --install-deps`, que usa sudo y apt, dnf, pacman o
 zypper según tu distribución. Equivale a:
 
@@ -324,8 +422,14 @@ sudo dnf install gcc-c++ cmake ninja-build qt6-qtbase-devel libgit2-devel
 sudo pacman -S base-devel cmake ninja qt6-base libgit2
 ```
 
-Opciones: `./build.sh debug`, `./build.sh --clean`, y `QT_DIR=~/Qt/6.8.3/gcc_64 ./build.sh` para
-usar otro Qt. El ejecutable queda en `build/linux/BatCode`.
+Al final, el script registra el icono y el lanzador del menú (con `~/.local/bin` en el PATH) y, si
+no encuentra `claude`, instala **Claude Code** con el instalador oficial
+(`curl -fsSL https://claude.ai/install.sh | bash`, sin sudo, en `~/.local/bin`). Si no hay sesión
+iniciada, recuerda que la primera vez se inicia desde el panel Chat.
+
+Opciones: `./build.sh debug`, `./build.sh --clean`, `./build.sh --no-claude` (no instala Claude
+Code) y `QT_DIR=~/Qt/6.8.3/gcc_64 ./build.sh` para usar otro Qt. El ejecutable queda en
+`build/linux/BatCode`.
 
 También puedes abrir la carpeta en Visual Studio, Qt Creator o CLion: todos entienden
 `CMakeLists.txt`.
@@ -338,6 +442,10 @@ src/
   main.cpp                 Punto de entrada y argumentos de línea de comandos
   MainWindow.*             Ventana, menús, cambio de modo, explorador de carpetas, pestañas y sesión
   ModeSwitch.*             Interruptor [Editor | Git] de la esquina superior derecha
+  ChatPanel.*              Panel de chats con Claude: pestañas, mensajes, permisos, modo, modelo y esfuerzo
+  ClaudeSession.*          Un proceso `claude -p` por chat (stream-json, permisos, --resume)
+  ClaudeCli.*              Localiza Claude Code, estado de la cuenta, inicio de sesión e instalación
+  BatCodeMcpServer.*       Servidor MCP local (HTTP + token) con las herramientas del editor
   EditorTab.*              Pestaña = archivo + barra de búsqueda; carga y guardado
   CodeEditor.*             Editor: números de línea, cursores múltiples, sangría, búsqueda
   Minimap.*                Minimapa del editor (vista en miniatura y navegación)
@@ -359,7 +467,7 @@ src/
   RepositoryView.*         Las tres secciones de un repositorio (ubicaciones, commits, detalle)
   FileDiffWidget.*         Bloque plegable con el diff de un archivo y sus acciones
   GitCommandPalette.*      Paleta emergente de comandos (opciones de pull, push, merge…)
-  PreferencesDialog.*      Archivo › Preferencias (idioma, editor, Git)
+  PreferencesDialog.*      Archivo › Preferencias (idioma, editor, Git, ruta de Claude Code)
   I18n.*, I18nTable.cpp    Idioma de la interfaz y tabla de traducciones (generada)
 tools/i18n/                Script y textos para regenerar las traducciones
   Theme.*                  Paleta oscura y estilos

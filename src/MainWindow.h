@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BatCodeMcpServer.h"
 #include "FindInFiles.h"
 #include "ModeSwitch.h"
 
@@ -7,6 +8,7 @@
 #include <QPointer>
 #include <QSet>
 
+class ChatPanel;
 class CodeEditor;
 class QAction;
 class QFileSystemWatcher;
@@ -26,7 +28,7 @@ class QTreeView;
 // Ventana principal con dos modos, conmutables con el interruptor de la esquina:
 //   - Editor: explorador de carpetas + pestañas de archivos (estilo editor de texto)
 //   - Git:    una pestaña por repositorio con ubicaciones, commits y detalle
-class MainWindow : public QMainWindow
+class MainWindow : public QMainWindow, public McpEditorHost
 {
     Q_OBJECT
 public:
@@ -39,6 +41,14 @@ public:
     void restoreSession();
     void setMode(ModeSwitch::Mode mode);
     GitWorkspace *gitWorkspace() const { return m_git; }
+
+    // Servidor MCP de BatCode: lo que Claude ve de esta ventana
+    QString mcpRootPath() const override { return m_rootPath; }
+    QJsonObject mcpWorkspace() const override;
+    QJsonObject mcpActiveEditor() const override;
+    bool mcpEditorText(const QString &path, QString *text, bool *unsaved, QString *error) override;
+    bool mcpOpenFile(const QString &path, int line, int column, QString *error) override;
+    bool mcpSelectRange(const QString &path, int startLine, int endLine, QString *error) override;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -62,6 +72,7 @@ private:
     void revealInExplorer(const QString &path);
     void runScript(const QString &path);
     void openTerminal(const QString &directory);
+    bool openTerminalWithCommand(const QString &directory, const QString &command);
     void retargetTabs(const QString &oldPath, const QString &newPath);
     // Arrastrar y soltar en el explorador: pregunta mover / copiar / cancelar
     void dropIntoFolder(const QStringList &sources, const QString &targetDir);
@@ -101,6 +112,14 @@ private:
 
     ModeSwitch *m_modeSwitch = nullptr;
     QStackedWidget *m_pages = nullptr;
+
+    // Chat con Claude (panel a la derecha del editor)
+    void setChatVisible(bool visible);
+    EditorTab *tabForPath(const QString &path) const;
+    ChatPanel *m_chat = nullptr;
+    QToolButton *m_chatButton = nullptr;
+    QAction *m_chatAction = nullptr;
+    QTimer *m_chatContextTimer = nullptr;
 
     // Modo editor
     QSplitter *m_editorSplitter = nullptr;

@@ -1,4 +1,7 @@
 #include "MainWindow.h"
+#include "ChatPanel.h"
+#include "ClaudeCli.h"
+#include "GitRepository.h"
 #include "ShellIntegration.h"
 #include "WordIndex.h"
 
@@ -24,6 +27,7 @@
 #include <QFileSystemModel>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QFile>
 #include <QInputDialog>
@@ -324,10 +328,41 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->addPermanentWidget(m_languageButton);
     statusBar()->setSizeGripEnabled(false);
 
-    // Interruptor de modo en la esquina superior derecha de la barra de menús
-    m_modeSwitch = new ModeSwitch(this);
-    menuBar()->setCornerWidget(m_modeSwitch, Qt::TopRightCorner);
+    // Esquina superior derecha de la barra de menús: botón Chat (solo en modo Editor) e interruptor de modo
+    auto *corner = new QWidget(this);
+    auto *cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setContentsMargins(0, 0, 0, 0);
+    cornerLayout->setSpacing(8);
+    m_chatButton = new QToolButton(corner);
+    m_chatButton->setText(tr("✦  Chat"));
+    m_chatButton->setToolTip(tr("Mostrar / ocultar el chat con Claude (Ctrl+Alt+I)"));
+    m_chatButton->setCheckable(true);
+    m_chatButton->setCursor(Qt::PointingHandCursor);
+    m_chatButton->setMinimumWidth(76);
+    {
+        const Theme::Colors &c = Theme::colors();
+        m_chatButton->setStyleSheet(
+            QStringLiteral("QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:3px 12px; }"
+                           "QToolButton:hover { color:%4; }"
+                           "QToolButton:checked { background:%5; color:%6; font-weight:bold; border-color:%5; }")
+                .arg(c.backgroundAlt.name(), c.muted.name(), c.border.name(), c.foreground.name(), c.accent.name(),
+                     c.background.name()));
+    }
+    connect(m_chatButton, &QToolButton::clicked, this, [this](bool on) { setChatVisible(on); });
+    m_modeSwitch = new ModeSwitch(corner);
+    cornerLayout->addWidget(m_chatButton, 0, Qt::AlignVCenter);
+    cornerLayout->addWidget(m_modeSwitch);
+    menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
     connect(m_modeSwitch, &ModeSwitch::modeChanged, this, [this](ModeSwitch::Mode m) { setMode(m); });
+
+    // Servidor MCP compartido por todas las ventanas; cada una se registra con su clave
+    BatCodeMcpServer *mcp = BatCodeMcpServer::instance();
+    mcp->ensureStarted();
+    m_chat->setMcpHostKey(mcp->registerHost(this, this));
+    m_chatContextTimer = new QTimer(this);
+    m_chatContextTimer->setSingleShot(true);
+    m_chatContextTimer->setInterval(200);
+    connect(m_chatContextTimer, &QTimer::timeout, this, [this] { m_chat->refreshContext(); });
 
     createMenus();
 
@@ -524,15 +559,40 @@ QWidget *MainWindow::createEditorPage()
     areaLayout->addWidget(m_tabs, 1);
     areaLayout->addWidget(m_findPanel);
 
+    // --- Chat con Claude ---
+    m_chat = new ChatPanel(this, this);
+    connect(m_chat, &ChatPanel::terminalCommandRequested, this, &MainWindow::openTerminalWithCommand);
+    connect(m_chat, &ChatPanel::closeRequested, this, [this] { setChatVisible(false); });
+    connect(m_chat, &ChatPanel::openFolderRequested, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Abrir carpeta"), m_rootPath);
+        if (!dir.isEmpty())
+            openFolder(dir);
+    });
+    // Claude editó archivos: se recargan las pestañas sin cambios y se refresca Git
+    connect(m_chat, &ChatPanel::filesChanged, this, [this](const QStringList &paths) {
+        QStringList absolute;
+        for (const QString &p : paths)
+            absolute << QDir::cleanPath(QFileInfo(p).isAbsolute() || m_rootPath.isEmpty() ? p : QDir(m_rootPath).filePath(p));
+        checkExternalChanges(absolute, true);
+    });
+    connect(m_chat, &ChatPanel::turnCompleted, this, [this] {
+        checkExternalChanges({}, false);
+        if (!m_rootPath.isEmpty())
+            m_git->refreshRepositoryContaining(m_rootPath);
+    });
+
     m_editorSplitter = new QSplitter(Qt::Horizontal, this);
     m_editorSplitter->addWidget(m_sidebar);
     m_editorSplitter->addWidget(editorArea);
+    m_editorSplitter->addWidget(m_chat);
     m_editorSplitter->setStretchFactor(0, 0);
     m_editorSplitter->setStretchFactor(1, 1);
-    m_editorSplitter->setSizes({300, 1100});
+    m_editorSplitter->setStretchFactor(2, 0);
+    m_editorSplitter->setSizes({300, 1100, 420});
     m_editorSplitter->setHandleWidth(1);
     m_editorSplitter->setChildrenCollapsible(false);
     m_editorSplitter->restoreState(QSettings().value(QStringLiteral("window/editorSplitter")).toByteArray());
+    m_chat->setVisible(QSettings().value(QStringLiteral("chat/visible"), false).toBool());
     return m_editorSplitter;
 }
 
@@ -732,6 +792,17 @@ void MainWindow::createMenus()
         QSettings().setValue(QStringLiteral("editor/minimap"), on);
         applyEditorSettings();
     });
+    m_chatAction = view->addAction(tr("Chat con Claude"));
+    m_chatAction->setCheckable(true);
+    m_chatAction->setChecked(m_chat->isVisibleTo(this));
+    m_chatAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_I));
+    connect(m_chatAction, &QAction::triggered, this, [this](bool on) {
+        if (m_modeSwitch->mode() == ModeSwitch::Git) {
+            setMode(ModeSwitch::Editor);
+            on = true;
+        }
+        setChatVisible(on);
+    });
     m_wrapAction = view->addAction(tr("Ajuste de línea"));
     m_wrapAction->setCheckable(true);
     m_wrapAction->setChecked(m_wordWrap);
@@ -835,8 +906,36 @@ void MainWindow::setMode(ModeSwitch::Mode mode)
             e->setFocus();
     }
     statusBar()->setVisible(!git);
+    m_chatButton->setVisible(!git);
     updateWindowTitle();
     updateStatus();
+}
+
+void MainWindow::setChatVisible(bool visible)
+{
+    QSettings().setValue(QStringLiteral("chat/visible"), visible);
+    m_chatButton->setChecked(visible);
+    if (m_chatAction)
+        m_chatAction->setChecked(visible);
+    if (visible == m_chat->isVisibleTo(this)) {
+        if (visible)
+            m_chat->focusInput();
+        return;
+    }
+    m_chat->setVisible(visible);
+    if (visible) {
+        // Primera vez (o ancho guardado mínimo): se le da un ancho cómodo quitándoselo al editor
+        QList<int> sizes = m_editorSplitter->sizes();
+        if (sizes.size() == 3 && sizes[2] < 360) {
+            const int want = 420 - sizes[2];
+            sizes[1] = qMax(300, sizes[1] - want);
+            sizes[2] = 420;
+            m_editorSplitter->setSizes(sizes);
+        }
+        m_chat->focusInput();
+    } else if (CodeEditor *e = currentEditor()) {
+        e->setFocus();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1055,6 +1154,8 @@ void MainWindow::updateWindowTitle()
 
 void MainWindow::updateStatus()
 {
+    if (m_chatContextTimer && m_chat->isVisible())
+        m_chatContextTimer->start();   // el chip de contexto del chat sigue al archivo y la selección
     CodeEditor *e = currentEditor();
     if (!e) {
         m_positionLabel->clear();
@@ -1149,6 +1250,7 @@ void MainWindow::openFolder(const QString &path)
     if (!QFileInfo(absolute).isDir())
         return;
     m_rootPath = absolute;
+    m_chat->setProject(absolute);
     m_wordIndex->setFolder(absolute);   // palabras del proyecto para el autocompletado (en segundo plano)
 
     // La carpeta se muestra como nodo raíz dentro de su carpeta contenedora
@@ -1383,6 +1485,8 @@ void MainWindow::showShortcuts()
 <tr><td><b>Clic central en una pestaña</b></td><td>Cerrar la pestaña (archivo o repositorio)</td></tr>
 <tr><td><b>Ctrl+Shift+M</b></td><td>Mostrar / ocultar el minimapa (clic: ir a esa línea; arrastrar: desplazar)</td></tr>
 <tr><td><b>Ctrl+B</b></td><td>Mostrar / ocultar el explorador de carpetas</td></tr>
+<tr><td><b>Ctrl+Alt+I</b></td><td>Mostrar / ocultar el chat con Claude</td></tr>
+<tr><td><b>Enter / Shift+Enter</b></td><td>En el chat: enviar / nueva línea (Mayús+Tab cambia de modo, Esc detiene)</td></tr>
 <tr><td><b>F5</b></td><td>Actualizar el repositorio (modo Git)</td></tr>
 <tr><td><b>Ctrl+Alt+P / Ctrl+Alt+Shift+P</b></td><td>Pull / opciones de pull</td></tr>
 <tr><td><b>Ctrl+Alt+U / Ctrl+Alt+Shift+U</b></td><td>Push / opciones de push</td></tr>
@@ -1454,6 +1558,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     // La ventana principal no pregunta: el texto sin guardar se conserva para la próxima vez
     if (!m_detached) {
         saveSession();
+        m_chat->shutdown();
         event->accept();
         return;
     }
@@ -1466,6 +1571,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     if (!m_detached)
         saveSession();
+    m_chat->shutdown();
     event->accept();
 }
 
@@ -1518,6 +1624,7 @@ void MainWindow::showPreferences()
     current.shellIntegration = ShellIntegration::isRegistered();
     current.pullCommand = settings.value(QStringLiteral("git/pullCommand"), QStringLiteral("pull")).toString();
     current.pushCommand = settings.value(QStringLiteral("git/pushCommand"), QStringLiteral("push")).toString();
+    current.claudePath = ClaudeCli::configuredPath();
 
     PreferencesDialog dialog(current, this);
     if (dialog.exec() != QDialog::Accepted)
@@ -1541,6 +1648,7 @@ void MainWindow::showPreferences()
     settings.setValue(QStringLiteral("editor/wordCompletion"), m_wordCompletion);
     settings.setValue(QStringLiteral("git/pullCommand"), v.pullCommand);
     settings.setValue(QStringLiteral("git/pushCommand"), v.pushCommand);
+    ClaudeCli::setConfiguredPath(v.claudePath);
     m_git->refreshCurrent(); // actualiza los textos de ayuda de los botones Pull/Push
     if (ShellIntegration::isSupported() && v.shellIntegration != current.shellIntegration) {
         QString error;
@@ -2158,6 +2266,28 @@ void MainWindow::openTerminal(const QString &directory)
         QMessageBox::warning(this, tr("Abrir terminal"), tr("No se encontró ninguna terminal para abrir en «%1».").arg(dir));
 }
 
+// Ejecuta una línea de comandos en una terminal nueva que queda abierta al terminar
+// (iniciar sesión en Claude, instalar Claude Code…)
+bool MainWindow::openTerminalWithCommand(const QString &directory, const QString &command)
+{
+    const QString dir = QDir::toNativeSeparators(
+        QDir::cleanPath(QFileInfo(directory.isEmpty() ? QDir::homePath() : directory).absoluteFilePath()));
+    bool started = false;
+#ifdef Q_OS_WIN
+    started = startInNewConsole(QStringLiteral("cmd.exe"), QStringLiteral("/k \"%1\"").arg(command), dir);
+#else
+    const QString terminal = linuxTerminal();
+    const QString script = QStringLiteral("%1; echo; read -n1 -rsp '%2'").arg(command, tr("Pulsa una tecla para cerrar…"));
+    if (!terminal.isEmpty())
+        started = QProcess::startDetached(terminal, {QStringLiteral("-e"), QStringLiteral("bash"), QStringLiteral("-lc"), script},
+                                          dir);
+#endif
+    if (!started)
+        QMessageBox::warning(this, tr("Abrir terminal"),
+                             tr("No se encontró ninguna terminal. Ejecuta a mano:\n\n%1").arg(command));
+    return started;
+}
+
 // Las pestañas abiertas siguen al archivo (o a los archivos de la carpeta) que
 // se renombró o movió
 void MainWindow::retargetTabs(const QString &oldPath, const QString &newPath)
@@ -2436,5 +2566,161 @@ bool MainWindow::restoreHotExit()
     if (current >= 0 && current < restored.size())
         m_tabs->setCurrentWidget(restored.at(current));
     m_restoringSession = false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Servidor MCP de BatCode (lo que Claude ve de esta ventana)
+// ---------------------------------------------------------------------------
+EditorTab *MainWindow::tabForPath(const QString &path) const
+{
+    const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        EditorTab *t = tabAt(i);
+        if (t && t->kind() == EditorTab::Kind::File && !t->isUntitled()
+            && QDir::cleanPath(t->filePath()).compare(clean, cs) == 0)
+            return t;
+    }
+    return nullptr;
+}
+
+QJsonObject MainWindow::mcpWorkspace() const
+{
+    QJsonArray tabs;
+    const auto *current = qobject_cast<EditorTab *>(m_tabs->currentWidget());
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        EditorTab *t = tabAt(i);
+        if (!t || t->kind() != EditorTab::Kind::File)
+            continue;
+        QJsonObject o{{QStringLiteral("path"), t->filePath()},
+                      {QStringLiteral("name"), t->displayName()},
+                      {QStringLiteral("language"), t->languageName()},
+                      {QStringLiteral("unsaved"), t->isModified()}};
+        if (t == current)
+            o.insert(QStringLiteral("active"), true);
+        tabs.append(o);
+    }
+    QJsonObject o{{QStringLiteral("root"), m_rootPath},
+                  {QStringLiteral("projectName"), m_rootPath.isEmpty() ? QString() : QFileInfo(m_rootPath).fileName()},
+                  {QStringLiteral("mode"), m_modeSwitch->mode() == ModeSwitch::Git ? QStringLiteral("git") : QStringLiteral("editor")},
+                  {QStringLiteral("tabs"), tabs}};
+    if (current && current->kind() == EditorTab::Kind::File)
+        o.insert(QStringLiteral("activeFile"), current->filePath());
+    if (!m_rootPath.isEmpty()) {
+        GitRepository repo;
+        if (repo.open(m_rootPath)) {
+            o.insert(QStringLiteral("gitRepository"), repo.workdir());
+            o.insert(QStringLiteral("gitBranch"), repo.branchName());
+            const QString upstream = repo.upstreamName();
+            if (!upstream.isEmpty())
+                o.insert(QStringLiteral("gitUpstream"), upstream);
+        }
+    }
+    return o;
+}
+
+QJsonObject MainWindow::mcpActiveEditor() const
+{
+    auto *tab = qobject_cast<EditorTab *>(m_tabs->currentWidget());
+    if (!tab || tab->kind() != EditorTab::Kind::File)
+        return QJsonObject{{QStringLiteral("path"), QString()}, {QStringLiteral("note"), QStringLiteral("No file is active in BatCode.")}};
+    CodeEditor *e = tab->editor();
+    const QTextCursor c = e->textCursor();
+    QJsonObject o{{QStringLiteral("path"), tab->filePath()},
+                  {QStringLiteral("name"), tab->displayName()},
+                  {QStringLiteral("language"), tab->languageName()},
+                  {QStringLiteral("unsaved"), tab->isModified()},
+                  {QStringLiteral("lineCount"), e->document()->blockCount()},
+                  {QStringLiteral("cursor"), QJsonObject{{QStringLiteral("line"), c.blockNumber() + 1},
+                                                         {QStringLiteral("column"), c.positionInBlock() + 1}}}};
+    const int first = e->cursorForPosition(QPoint(0, 0)).blockNumber() + 1;
+    const int last = e->cursorForPosition(QPoint(0, qMax(0, e->viewport()->height() - 1))).blockNumber() + 1;
+    o.insert(QStringLiteral("visibleRange"), QJsonObject{{QStringLiteral("startLine"), first}, {QStringLiteral("endLine"), last}});
+    if (c.hasSelection()) {
+        QTextCursor a(e->document());
+        a.setPosition(c.selectionStart());
+        QTextCursor b(e->document());
+        b.setPosition(c.selectionEnd());
+        int endLine = b.blockNumber() + 1;
+        // Seleccionar líneas enteras deja el final al principio de la siguiente
+        if (b.positionInBlock() == 0 && endLine > a.blockNumber() + 1)
+            --endLine;
+        QString text = c.selectedText();
+        text.replace(QChar::ParagraphSeparator, QLatin1Char('\n')).replace(QChar::LineSeparator, QLatin1Char('\n'));
+        o.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("startLine"), a.blockNumber() + 1},
+                                                          {QStringLiteral("endLine"), endLine},
+                                                          {QStringLiteral("text"), text}});
+    }
+    return o;
+}
+
+bool MainWindow::mcpEditorText(const QString &path, QString *text, bool *unsaved, QString *error)
+{
+    if (EditorTab *t = tabForPath(path)) {
+        *text = t->editor()->toPlainText();
+        *unsaved = t->isModified();
+        return true;
+    }
+    QFile f(path);
+    if (!QFileInfo(path).isFile() || !f.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("File not found: %1").arg(path);
+        return false;
+    }
+    if (f.size() > 8 * 1024 * 1024) {
+        *error = QStringLiteral("File too large: %1").arg(path);
+        return false;
+    }
+    *text = QString::fromUtf8(f.readAll());
+    *unsaved = false;
+    return true;
+}
+
+bool MainWindow::mcpOpenFile(const QString &path, int line, int column, QString *error)
+{
+    if (!QFileInfo(path).isFile() && !tabForPath(path)) {
+        *error = QStringLiteral("File not found: %1").arg(path);
+        return false;
+    }
+    setMode(ModeSwitch::Editor);
+    if (line <= 0)
+        return openFile(path);
+    FindInFiles::Location loc;
+    loc.path = path;
+    loc.line = line;
+    loc.column = qMax(0, column - 1);
+    openLocation(loc);
+    return true;
+}
+
+bool MainWindow::mcpSelectRange(const QString &path, int startLine, int endLine, QString *error)
+{
+    if (!QFileInfo(path).isFile() && !tabForPath(path)) {
+        *error = QStringLiteral("File not found: %1").arg(path);
+        return false;
+    }
+    setMode(ModeSwitch::Editor);
+    if (!openFile(path)) {
+        *error = QStringLiteral("Could not open %1").arg(path);
+        return false;
+    }
+    CodeEditor *e = currentEditor();
+    if (!e)
+        return false;
+    QTextDocument *doc = e->document();
+    const int from = qBound(1, qMin(startLine, endLine), doc->blockCount());
+    const int to = qBound(from, qMax(startLine, endLine), doc->blockCount());
+    const QTextBlock a = doc->findBlockByNumber(from - 1);
+    const QTextBlock b = doc->findBlockByNumber(to - 1);
+    QTextCursor c(doc);
+    c.setPosition(a.position());
+    c.setPosition(b.position() + b.length() - 1, QTextCursor::KeepAnchor);
+    e->clearExtraCursors();
+    e->setTextCursor(c);
+    e->centerCursor();
     return true;
 }

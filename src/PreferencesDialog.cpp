@@ -1,4 +1,5 @@
 #include "PreferencesDialog.h"
+#include "ClaudeCli.h"
 #include "ShellIntegration.h"
 
 #include "Theme.h"
@@ -6,7 +7,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QGroupBox>
 #include <QLabel>
 #include <QSpinBox>
@@ -102,6 +107,25 @@ PreferencesDialog::PreferencesDialog(const Values &values, QWidget *parent)
     git->addRow(tr("Botón Pull"), m_pull);
     git->addRow(tr("Botón Push"), m_push);
 
+    // --- Claude ---
+    QFormLayout *claude = nullptr;
+    auto *claudeBox = group(tr("Chat con Claude"), &claude, this);
+    m_claudePath = new QLineEdit(values.claudePath, claudeBox);
+    const QString detected = ClaudeCli::executable();
+    m_claudePath->setPlaceholderText(detected.isEmpty() ? tr("No encontrado: se buscará en el PATH y en ~/.local/bin")
+                                                        : tr("Automático: %1").arg(detected));
+    auto *browse = new QPushButton(tr("Examinar…"), claudeBox);
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString file = QFileDialog::getOpenFileName(this, tr("Ejecutable de Claude Code"), m_claudePath->text());
+        if (!file.isEmpty())
+            m_claudePath->setText(file);
+    });
+    auto *pathRow = new QHBoxLayout;
+    pathRow->addWidget(m_claudePath, 1);
+    pathRow->addWidget(browse);
+    claude->addRow(tr("Claude Code"), pathRow);
+    claude->addRow(QString(), hint(tr("Déjalo vacío para usar el «claude» instalado por build.sh / build.bat."), claudeBox));
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -111,6 +135,7 @@ PreferencesDialog::PreferencesDialog(const Values &values, QWidget *parent)
     layout->addWidget(generalBox);
     layout->addWidget(editorBox);
     layout->addWidget(gitBox);
+    layout->addWidget(claudeBox);
     layout->addStretch(1);
     layout->addWidget(buttons);
 }
@@ -129,5 +154,6 @@ PreferencesDialog::Values PreferencesDialog::values() const
     v.shellIntegration = m_shellIntegration && m_shellIntegration->isChecked();
     v.pullCommand = m_pull->currentData().toString();
     v.pushCommand = m_push->currentData().toString();
+    v.claudePath = m_claudePath->text().trimmed();
     return v;
 }

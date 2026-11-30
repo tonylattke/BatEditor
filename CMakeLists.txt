@@ -15,7 +15,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # --- Qt 6 -------------------------------------------------------------------
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network)
 
 # --- libgit2 ----------------------------------------------------------------
 # 1) vcpkg (Windows/Linux)  2) pkg-config (Linux)  3) búsqueda manual
@@ -93,6 +93,10 @@ set(BATCODE_SOURCES
     src/I18n.h                 src/I18n.cpp               src/I18nTable.cpp
     src/PreferencesDialog.h    src/PreferencesDialog.cpp
     src/ModeSwitch.h           src/ModeSwitch.cpp
+    src/ClaudeCli.h            src/ClaudeCli.cpp
+    src/ClaudeSession.h        src/ClaudeSession.cpp
+    src/BatCodeMcpServer.h     src/BatCodeMcpServer.cpp
+    src/ChatPanel.h            src/ChatPanel.cpp
     src/MainWindow.h           src/MainWindow.cpp
 )
 
@@ -113,7 +117,7 @@ target_compile_definitions(BatCode PRIVATE
     QT_NO_KEYWORDS)
 
 target_link_libraries(BatCode PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
     ${BATCODE_GIT_TARGET})
 
 if(MSVC)

@@ -6,6 +6,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QLineEdit;
 class QSpinBox;
 
 // Archivo › Preferencias: idioma, editor y opciones por defecto de Git.
@@ -25,6 +26,7 @@ public:
         bool shellIntegration = false;   // «Abrir con BatCode» en el Explorador (Windows)
         QString pullCommand = QStringLiteral("pull");
         QString pushCommand = QStringLiteral("push");
+        QString claudePath;   // ejecutable de Claude Code; vacío = buscarlo solo
     };
 
     explicit PreferencesDialog(const Values &values, QWidget *parent = nullptr);
@@ -42,4 +44,5 @@ private:
     QCheckBox *m_shellIntegration = nullptr;
     QComboBox *m_pull;
     QComboBox *m_push;
+    QLineEdit *m_claudePath;
 };
