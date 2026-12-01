@@ -32,6 +32,8 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDirIterator>
+#include <QFileSystemWatcher>
 #include <QInputDialog>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -344,6 +346,12 @@ RepositoryView::RepositoryView(QWidget *parent)
     : QWidget(parent)
 {
     buildUi();
+    m_gitWatcher = new QFileSystemWatcher(this);
+    m_gitWatchTimer = new QTimer(this);
+    m_gitWatchTimer->setSingleShot(true);
+    m_gitWatchTimer->setInterval(500);   // git escribe varios archivos (y .lock) por operación
+    connect(m_gitWatcher, &QFileSystemWatcher::directoryChanged, m_gitWatchTimer, qOverload<>(&QTimer::start));
+    connect(m_gitWatchTimer, &QTimer::timeout, this, &RepositoryView::onRepositoryChanged);
 }
 
 void RepositoryView::buildUi()
@@ -544,8 +552,69 @@ bool RepositoryView::open(const QString &path, QString *error)
             *error = m_repo.lastError();
         return false;
     }
+    watchRepository();
     reload();
     return true;
+}
+
+void RepositoryView::watchRepository()
+{
+    // Carpetas y no archivos: git escribe en un .lock y lo renombra, y eso rompe la vigilancia de un archivo
+    const QString gitDir = m_repo.gitDir();
+    const QString commonDir = m_repo.commonDir();
+    if (gitDir.isEmpty())
+        return;
+    QStringList wanted{gitDir, commonDir, commonDir + QStringLiteral("/refs")};
+    const QString heads = commonDir + QStringLiteral("/refs/heads");
+    wanted << heads;
+    QDirIterator it(heads, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        wanted << it.next();   // ramas como feature/AutoMutable
+
+    const QStringList watched = m_gitWatcher->directories();
+    QStringList add;
+    for (const QString &dir : std::as_const(wanted))
+        if (!watched.contains(dir) && !add.contains(dir) && QFileInfo(dir).isDir())
+            add << dir;
+    if (!add.isEmpty())
+        m_gitWatcher->addPaths(add);
+}
+
+QString RepositoryView::repositoryStateKey(const QList<GitRepository::FileChange> &staged) const
+{
+    // Sin la fecha del índice: otros programas (git status) lo reescriben sin cambiar nada
+    QStringList parts{m_repo.branchName(), m_repo.headCommitId()};
+    const QHash<QString, QStringList> labels = m_repo.refLabels();
+    QStringList refs;
+    for (auto it = labels.cbegin(); it != labels.cend(); ++it)
+        refs << it.key() + QLatin1Char('=') + QStringList(it.value()).join(QLatin1Char(','));
+    refs.sort();
+    parts << refs.join(QLatin1Char(';'));
+    for (const auto &f : staged)
+        parts << QString(f.code) + f.oldPath + QLatin1Char('>') + f.path;
+    return parts.join(QLatin1Char('\n'));
+}
+
+void RepositoryView::onRepositoryChanged()
+{
+    if (!m_repo.isOpen())
+        return;
+    watchRepository();
+    // Un comando git de esta vista en curso: finishCommand() ya recarga al terminar
+    if (isBusy())
+        return;
+    if (!isVisible()) {
+        m_reloadPending = true;
+        return;
+    }
+    // Reconstruir el formulario mientras se escribe el mensaje movería el cursor
+    QWidget *focus = QApplication::focusWidget();
+    if (focus && focus->property("batcodeCommitBox").toBool() && isAncestorOf(focus)) {
+        m_gitWatchTimer->start();
+        return;
+    }
+    if (repositoryStateKey(m_repo.workingChanges(true)) != m_stateKey)
+        reload();
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +633,8 @@ void RepositoryView::reload()
     m_branchLabel->setText(QStringLiteral("⎇  ") + m_repo.branchName());
     m_branchLabel->setToolTip(m_repo.workdir());
     loadWorkingChanges();
+    m_stateKey = repositoryStateKey(m_stagedChanges);
+    watchRepository();
     reloadLocations();
     reloadCommits();
     updateRemoteButtons();

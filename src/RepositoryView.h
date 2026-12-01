@@ -11,6 +11,8 @@
 
 class FileDiffWidget;
 class LazyFileSlot;
+class QFileSystemWatcher;
+class QTimer;
 class QLabel;
 class QListWidget;
 class QProcess;
@@ -135,6 +137,10 @@ private:
     QStringList mergeableBranches(QStringList *descriptions) const;
 
     void buildUi();
+    // Recarga sola cuando git cambia el repositorio desde fuera (terminal, otro editor…)
+    void watchRepository();
+    void onRepositoryChanged();
+    QString repositoryStateKey(const QList<GitRepository::FileChange> &staged) const;
     void loadWorkingChanges();   // rellena m_stagedChanges y m_unstagedChanges
     void reloadLocations();
     void reloadCommits();
@@ -186,6 +192,9 @@ private:
     QString m_commitDraft;               // mensaje de commit en edición
     bool m_filesAreWorking = false;      // la pestaña "Archivos" muestra los cambios actuales
     bool m_reloadPending = false;        // reload() pedido mientras la vista estaba oculta
+    QFileSystemWatcher *m_gitWatcher = nullptr;
+    QTimer *m_gitWatchTimer = nullptr;
+    QString m_stateKey;                  // HEAD, ramas y preparados de la última recarga
     QList<GitRepository::FileChange> m_stagedChanges;     // de la última recarga
     QList<GitRepository::FileChange> m_unstagedChanges;   // incluye los sin seguimiento ('?')
     QHash<QString, QPointer<LazyFileSlot>> m_fileSlots;   // clave de archivo -> su hueco en el detalle

@@ -139,6 +139,37 @@ bool GitRepository::check(int result, const char *what) const
     return false;
 }
 
+bool GitRepository::freshIndex(git_index **out) const
+{
+    *out = nullptr;
+    if (!check(git_repository_index(out, m_repo), "index"))
+        return false;
+    // libgit2 conserva el índice en memoria: sin esto no se ven git add / commit externos
+    if (!check(git_index_read(*out, 0), "index")) {
+        git_index_free(*out);
+        *out = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void GitRepository::reloadIndex() const
+{
+    git_index *index = nullptr;
+    if (freshIndex(&index))
+        git_index_free(index);
+}
+
+QString GitRepository::gitDir() const
+{
+    return m_repo ? QDir::cleanPath(QString::fromUtf8(git_repository_path(m_repo))) : QString();
+}
+
+QString GitRepository::commonDir() const
+{
+    return m_repo ? QDir::cleanPath(QString::fromUtf8(git_repository_commondir(m_repo))) : QString();
+}
+
 QString GitRepository::gitExecutable()
 {
     QString git = QStandardPaths::findExecutable(QStringLiteral("git"));
@@ -289,7 +320,7 @@ QString GitRepository::diff(const QString &path, bool staged) const
         if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
             headTree.reset(reinterpret_cast<git_tree *>(obj));
         git_index *idxRaw = nullptr;
-        if (!check(git_repository_index(&idxRaw, m_repo), "index"))
+        if (!freshIndex(&idxRaw))
             return m_lastError;
         IndexPtr index(idxRaw);
         if (!check(git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts), "diff"))
@@ -784,7 +815,7 @@ QList<GitRepository::FileChange> GitRepository::workingChanges(bool staged) cons
         if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
             headTree.reset(reinterpret_cast<git_tree *>(obj));
         git_index *idxRaw = nullptr;
-        if (!check(git_repository_index(&idxRaw, m_repo), "index"))
+        if (!freshIndex(&idxRaw))
             return {};
         IndexPtr index(idxRaw);
         if (!check(git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts), "diff"))
@@ -813,6 +844,7 @@ bool GitRepository::checkoutBranch(const QString &branchName)
         return false;
     ObjectPtr holder(target);
 
+    reloadIndex();
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_SAFE;
     if (!check(git_checkout_tree(m_repo, target, &opts), "checkout"))
@@ -830,7 +862,7 @@ bool GitRepository::stagePaths(const QStringList &paths)
     if (!m_repo || paths.isEmpty())
         return false;
     git_index *raw = nullptr;
-    if (!check(git_repository_index(&raw, m_repo), "index"))
+    if (!freshIndex(&raw))
         return false;
     IndexPtr index(raw);
     bool ok = true;   // un archivo que falla no impide preparar los demás
@@ -861,6 +893,7 @@ bool GitRepository::unstagePaths(const QStringList &paths)
     git_object *obj = nullptr;
     if (git_revparse_single(&obj, m_repo, "HEAD") == 0)
         head.reset(obj);
+    reloadIndex();
     // Con target == nullptr (sin commits) libgit2 elimina las entradas del índice
     return check(git_reset_default(m_repo, head.get(), spec.get()), "unstage");
 }
@@ -886,6 +919,7 @@ bool GitRepository::discard(const QString &path)
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
     opts.paths = *spec.get();
+    reloadIndex();
     return check(git_checkout_index(m_repo, nullptr, &opts), "discard");
 }
 
@@ -982,6 +1016,7 @@ bool GitRepository::discardAll()
     ObjectPtr head(raw);
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+    reloadIndex();
     return check(git_reset(m_repo, head.get(), GIT_RESET_HARD, &opts), "reset");
 }
 
@@ -1005,7 +1040,7 @@ bool GitRepository::commit(const QString &message, QString *newCommitId)
     SignaturePtr sig(sigRaw);
 
     git_index *idxRaw = nullptr;
-    if (!check(git_repository_index(&idxRaw, m_repo), "index"))
+    if (!freshIndex(&idxRaw))
         return false;
     IndexPtr index(idxRaw);
 

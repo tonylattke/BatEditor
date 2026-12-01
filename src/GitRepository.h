@@ -8,6 +8,7 @@
 #include <QStringList>
 
 struct git_repository;
+struct git_index;
 
 // Envoltorio mínimo y seguro (RAII) sobre libgit2.
 class GitRepository
@@ -99,6 +100,8 @@ public:
     void close();
     bool isOpen() const { return m_repo != nullptr; }
     QString workdir() const { return m_workdir; }
+    QString gitDir() const;      // carpeta de Git de este worktree (HEAD, index)
+    QString commonDir() const;   // carpeta compartida entre worktrees (refs, packed-refs)
     QString displayName() const;
 
     // --- Consultas ---
@@ -146,6 +149,8 @@ public:
 
 private:
     bool check(int result, const char *what) const;
+    bool freshIndex(git_index **out) const;
+    void reloadIndex() const;   // para las funciones de libgit2 que usan el índice del repositorio por dentro
 
     git_repository *m_repo = nullptr;
     QString m_workdir;
