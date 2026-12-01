@@ -387,32 +387,41 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->addPermanentWidget(m_languageButton);
     statusBar()->setSizeGripEnabled(false);
 
-    // Esquina superior derecha de la barra de menús: botón Chat (solo en modo Editor) e interruptor de modo
+    // Esquina superior derecha de la barra de menús: botón Logs (solo en modo Git) o Chat (solo
+    // en modo Editor), en el mismo hueco, e interruptor de modo
     auto *corner = new MenuCornerWidget(this);
     auto *cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setContentsMargins(0, 0, 0, 0);
     cornerLayout->setSpacing(8);
     cornerLayout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_chatButton = new QToolButton(corner);
-    m_chatButton->setText(tr("✦  Chat"));
-    m_chatButton->setToolTip(tr("Mostrar / ocultar el chat con Claude (Ctrl+Alt+I)"));
-    m_chatButton->setCheckable(true);
-    m_chatButton->setCursor(Qt::PointingHandCursor);
-    m_chatButton->setMinimumWidth(76);
-    {
+    auto styleCornerButton = [](QToolButton *button) {
         const Theme::Colors &c = Theme::colors();
-        const int barHeight = QFontMetrics(m_chatButton->font()).height() + 10;
-        m_chatButton->setFixedHeight(barHeight);
-        m_chatButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        m_chatButton->setStyleSheet(
+        button->setCheckable(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setMinimumWidth(76);
+        button->setFixedHeight(QFontMetrics(button->font()).height() + 10);
+        button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        button->setStyleSheet(
             QStringLiteral("QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:2px 12px; }"
                            "QToolButton:hover { color:%4; }"
                            "QToolButton:checked { background:%5; color:%6; border-color:%5; }")
                 .arg(c.backgroundAlt.name(), c.muted.name(), c.border.name(), c.foreground.name(), c.accent.name(),
                      c.background.name()));
-    }
+    };
+    m_gitLogButton = new QToolButton(corner);
+    m_gitLogButton->setText(tr("☰  Logs"));
+    m_gitLogButton->setToolTip(tr("Mostrar / ocultar los logs de Git"));
+    styleCornerButton(m_gitLogButton);
+    m_gitLogButton->hide();
+    connect(m_gitLogButton, &QToolButton::clicked, this, [this](bool on) { setGitLogVisible(on); });
+    connect(m_git, &GitWorkspace::logCloseRequested, this, [this] { setGitLogVisible(false); });
+    m_chatButton = new QToolButton(corner);
+    m_chatButton->setText(tr("✦  Chat"));
+    m_chatButton->setToolTip(tr("Mostrar / ocultar el chat con Claude (Ctrl+Alt+I)"));
+    styleCornerButton(m_chatButton);
     connect(m_chatButton, &QToolButton::clicked, this, [this](bool on) { setChatVisible(on); });
     m_modeSwitch = new ModeSwitch(corner);
+    cornerLayout->addWidget(m_gitLogButton, 0, Qt::AlignVCenter);
     cornerLayout->addWidget(m_chatButton, 0, Qt::AlignVCenter);
     cornerLayout->addWidget(m_modeSwitch, 0, Qt::AlignVCenter);
     menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
@@ -429,6 +438,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     createMenus();
     syncChatButton();   // el panel puede abrirse ya visible (sesión anterior)
+    setGitLogVisible(settings.value(QStringLiteral("git/logVisible"), false).toBool(), false);
 
     resize(1400, 860);
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
@@ -989,6 +999,12 @@ void MainWindow::createMenus()
     });
     addMenuAction(git, tr("Actualizar"), QKeySequence(Qt::Key_F5), this, [this] { m_git->refreshCurrent(); });
     git->addAction(tr("Cerrar repositorio"), this, [this] { m_git->closeCurrent(); });
+    m_gitLogAction = git->addAction(tr("Logs de Git"));
+    m_gitLogAction->setCheckable(true);
+    connect(m_gitLogAction, &QAction::triggered, this, [this](bool on) {
+        setMode(ModeSwitch::Git);
+        setGitLogVisible(on);
+    });
     git->addSeparator();
     // Operaciones remotas sobre el repositorio de la pestaña actual (cambian al modo Git)
     auto onRepo = [this](void (RepositoryView::*method)()) {
@@ -1057,6 +1073,21 @@ void MainWindow::createMenus()
     });
 }
 
+void MainWindow::setGitLogVisible(bool visible, bool remember)
+{
+    m_git->setLogVisible(visible);
+    if (m_gitLogButton->isChecked() != visible) {
+        const QSignalBlocker blocker(m_gitLogButton);
+        m_gitLogButton->setChecked(visible);
+    }
+    if (m_gitLogAction && m_gitLogAction->isChecked() != visible) {
+        const QSignalBlocker blocker(m_gitLogAction);
+        m_gitLogAction->setChecked(visible);
+    }
+    if (remember)
+        QSettings().setValue(QStringLiteral("git/logVisible"), visible);
+}
+
 // ---------------------------------------------------------------------------
 // Modos
 // ---------------------------------------------------------------------------
@@ -1074,6 +1105,7 @@ void MainWindow::setMode(ModeSwitch::Mode mode)
     }
     statusBar()->setVisible(!git);
     m_chatButton->setVisible(!git);
+    m_gitLogButton->setVisible(git);
     updateWindowTitle();
     updateStatus();
 }

@@ -17,7 +17,9 @@ class QLabel;
 class QListWidget;
 class QProcess;
 class QListWidgetItem;
+class QPlainTextEdit;
 class QScrollArea;
+class QSplitter;
 class QTabWidget;
 class QToolButton;
 class QTreeWidget;
@@ -44,6 +46,10 @@ public:
     void runGit(const QStringList &args, const QString &title = QString(),
                 const QHash<QString, QString> &extraEnv = {});
 
+    // Panel de logs a la derecha del detalle: comandos git y acciones de esta vista
+    void setLogVisible(bool visible);
+    void appendLog(const QString &text);
+
 public Q_SLOTS:
     void reload();
     void pull();               // usa la opción de pull elegida por última vez
@@ -62,6 +68,7 @@ Q_SIGNALS:
     void openRepositoryRequested(const QString &absolutePath);   // p. ej. un submódulo, en otra pestaña
     void statusMessage(const QString &message);
     void commandFinished(bool ok, const QString &output);
+    void logCloseRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -186,6 +193,12 @@ private:
     QScrollArea *m_detail = nullptr;
     QWidget *m_detailPane = nullptr;     // cabecera fija + m_detail
     QWidget *m_detailHeader = nullptr;
+    QSplitter *m_splitter = nullptr;
+    QWidget *m_logPanel = nullptr;
+    QPlainTextEdit *m_logView = nullptr;
+    int m_logOutputStart = 0;            // en m_commandOutput: lo que ya se pasó al log
+    int m_lastExitCode = 0;
+    void flushCommandLog();
 
     bool m_workingSelected = true;       // "cambios actuales" seleccionado
     QString m_selectedCommit;            // si no, el commit mostrado

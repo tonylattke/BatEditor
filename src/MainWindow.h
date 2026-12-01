@@ -148,6 +148,9 @@ private:
 
     // Modo Git
     GitWorkspace *m_git = nullptr;
+    QToolButton *m_gitLogButton = nullptr;   // mismo hueco que el botón Chat, solo en modo Git
+    QAction *m_gitLogAction = nullptr;
+    void setGitLogVisible(bool visible, bool remember = true);
 
     QString m_rootPath;
     QString m_containerPath;

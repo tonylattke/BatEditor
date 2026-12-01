@@ -46,6 +46,8 @@
 #include <QSplitter>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
+#include <QTextCursor>
+#include <QTime>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -526,14 +528,55 @@ void RepositoryView::buildUi()
     paneLayout->setSpacing(0);
     paneLayout->addWidget(m_detail, 1);
 
+    // --- 4) Logs (comandos git y acciones de esta vista) ---------------------
+    m_logPanel = new QWidget(this);
+    auto *logHeader = new QWidget(m_logPanel);
+    logHeader->setAutoFillBackground(true);
+    {
+        QPalette p = logHeader->palette();
+        p.setColor(QPalette::Window, c.panel);
+        logHeader->setPalette(p);
+    }
+    auto *logTitle = new QLabel(tr("Logs de Git"), logHeader);
+    auto *clearLog = new QToolButton(logHeader);
+    clearLog->setText(tr("Limpiar"));
+    clearLog->setAutoRaise(true);
+    auto *closeLog = new QToolButton(logHeader);
+    closeLog->setText(QStringLiteral("✕"));
+    closeLog->setToolTip(tr("Ocultar los logs de Git"));
+    closeLog->setAutoRaise(true);
+    connect(closeLog, &QToolButton::clicked, this, &RepositoryView::logCloseRequested);
+    auto *lhl = new QHBoxLayout(logHeader);
+    lhl->setContentsMargins(10, 4, 4, 4);
+    lhl->addWidget(logTitle, 1);
+    lhl->addWidget(clearLog);
+    lhl->addWidget(closeLog);
+    m_logView = new QPlainTextEdit(m_logPanel);
+    m_logView->setReadOnly(true);
+    m_logView->setFont(Theme::editorFont());
+    m_logView->setMaximumBlockCount(5000);
+    m_logView->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_logView->setFrameShape(QFrame::NoFrame);
+    m_logView->setPlaceholderText(tr("Aquí aparecen los comandos git y las acciones hechas en este repositorio."));
+    connect(clearLog, &QToolButton::clicked, m_logView, &QPlainTextEdit::clear);
+    auto *lpl = new QVBoxLayout(m_logPanel);
+    lpl->setContentsMargins(0, 0, 0, 0);
+    lpl->setSpacing(0);
+    lpl->addWidget(logHeader);
+    lpl->addWidget(m_logView, 1);
+    m_logPanel->hide();
+
     auto *splitter = new QSplitter(Qt::Horizontal, this);
+    m_splitter = splitter;
     splitter->addWidget(m_sidebar);
     splitter->addWidget(m_middleTabs);
     splitter->addWidget(m_detailPane);
+    splitter->addWidget(m_logPanel);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 0);
     splitter->setStretchFactor(2, 1);
-    splitter->setSizes({230, 400, 900});
+    splitter->setStretchFactor(3, 0);
+    splitter->setSizes({230, 400, 900, 420});
     splitter->setChildrenCollapsible(false);
     splitter->setHandleWidth(1);
 
@@ -555,6 +598,42 @@ bool RepositoryView::open(const QString &path, QString *error)
     watchRepository();
     reload();
     return true;
+}
+
+void RepositoryView::setLogVisible(bool visible)
+{
+    if (m_logPanel->isVisibleTo(this) == visible)
+        return;
+    m_logPanel->setVisible(visible);
+    if (!visible)
+        return;
+    // Primera vez (o ancho mínimo): un ancho cómodo quitándoselo al detalle
+    QList<int> sizes = m_splitter->sizes();
+    if (sizes.size() == 4 && sizes[3] < 300) {
+        const int want = 420 - sizes[3];
+        sizes[2] = qMax(300, sizes[2] - want);
+        sizes[3] = 420;
+        m_splitter->setSizes(sizes);
+    }
+    QScrollBar *bar = m_logView->verticalScrollBar();
+    bar->setValue(bar->maximum());
+}
+
+void RepositoryView::appendLog(const QString &text)
+{
+    if (text.isEmpty())
+        return;
+    if (m_logView->document()->isEmpty() && text.startsWith(QLatin1Char('\n'))) {
+        appendLog(text.mid(1));
+        return;
+    }
+    QScrollBar *bar = m_logView->verticalScrollBar();
+    const bool atBottom = bar->value() >= bar->maximum() - 4;
+    QTextCursor cursor(m_logView->document());
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(text);
+    if (atBottom)
+        bar->setValue(bar->maximum());
 }
 
 void RepositoryView::watchRepository()
@@ -1232,6 +1311,7 @@ void RepositoryView::doCommit()
     report(ok, tr("hacer commit"));
     if (!ok)
         return;
+    appendLog(QStringLiteral("commit %1: %2\n").arg(id.left(7), m_commitDraft.trimmed().section(QLatin1Char('\n'), 0, 0)));
     m_commitDraft.clear();
     Q_EMIT statusMessage(tr("Commit %1 creado").arg(id.left(7)));
     reload();
@@ -1799,6 +1879,9 @@ void RepositoryView::checkout(const QString &branch)
 
 void RepositoryView::report(bool ok, const QString &action)
 {
+    const QString time = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
+    appendLog(ok ? QStringLiteral("\n[%1] ✓ %2\n").arg(time, action)
+                 : QStringLiteral("\n[%1] ✗ %2: %3\n").arg(time, action, m_repo.lastError()));
     if (!ok)
         QMessageBox::warning(this, tr("Git"), tr("No se pudo %1.\n\n%2").arg(action, m_repo.lastError()));
 }
@@ -2420,6 +2503,9 @@ void RepositoryView::runGit(const QStringList &args, const QString &title, const
     const int run = ++m_runCounter;
     m_runningTitle = title.isEmpty() ? QStringLiteral("git ") + args.join(QLatin1Char(' ')) : title;
     m_commandOutput = QStringLiteral("$ git %1\n").arg(args.join(QLatin1Char(' ')));
+    m_logOutputStart = int(m_commandOutput.size());
+    m_lastExitCode = 0;
+    appendLog(QStringLiteral("\n[%1] %2").arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), m_commandOutput));
 
     m_process = new QProcess(this);
     m_process->setProgram(git);
@@ -2450,6 +2536,7 @@ void RepositoryView::runGit(const QStringList &args, const QString &title, const
 
     connect(m_process, &QProcess::readyRead, this, [this] {
         m_commandOutput += QString::fromUtf8(m_process->readAll());
+        flushCommandLog();
         const QString progress = lastLine(m_commandOutput);
         m_outputLabel->setText(QStringLiteral("<span style='color:%1'>⟳</span>&nbsp; <b>%2</b> &nbsp;<span style='color:%3'>%4</span>")
                                    .arg(Theme::colors().accent.name(), m_runningTitle.toHtmlEscaped(),
@@ -2457,6 +2544,7 @@ void RepositoryView::runGit(const QStringList &args, const QString &title, const
     });
     connect(m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_commandOutput += QString::fromUtf8(m_process->readAll());
+        m_lastExitCode = status == QProcess::NormalExit ? code : -1;
         finishCommand(status == QProcess::NormalExit && code == 0);
     });
     connect(m_process, &QProcess::errorOccurred, this, [this, run](QProcess::ProcessError error) {
@@ -2470,6 +2558,13 @@ void RepositoryView::runGit(const QStringList &args, const QString &title, const
     m_process->start();
 }
 
+void RepositoryView::flushCommandLog()
+{
+    if (m_logOutputStart < m_commandOutput.size())
+        appendLog(m_commandOutput.mid(m_logOutputStart));
+    m_logOutputStart = int(m_commandOutput.size());
+}
+
 void RepositoryView::finishCommand(bool ok)
 {
     if (!m_process)
@@ -2477,6 +2572,12 @@ void RepositoryView::finishCommand(bool ok)
     m_process->deleteLater();
     m_process = nullptr;
     const QString pushRetryBranch = std::exchange(m_pushRetryBranch, QString());
+    flushCommandLog();
+    if (!m_logView->document()->isEmpty() && !m_logView->toPlainText().endsWith(QLatin1Char('\n')))
+        appendLog(QStringLiteral("\n"));
+    appendLog(ok ? tr("✓ completado") + QLatin1Char('\n')
+                 : (m_lastExitCode > 0 ? tr("✗ falló (código %1)").arg(m_lastExitCode) : tr("✗ falló"))
+                       + QLatin1Char('\n'));
 
     const Theme::Colors &c = Theme::colors();
     const QString summary = ok ? lastLine(m_commandOutput) : errorLine(m_commandOutput);

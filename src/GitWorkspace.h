@@ -25,6 +25,8 @@ public:
     void reopenLastClosed();
     void switchRepository(int step);   // Ctrl+Tab / Ctrl+Shift+Tab: pestaña siguiente / anterior (circular)
     RepositoryView *currentView() const;
+    void setLogVisible(bool visible);   // en todas las pestañas, también en las que se abran después
+    bool isLogVisible() const { return m_logVisible; }
 
 public Q_SLOTS:
     void refreshCurrent();
@@ -38,6 +40,7 @@ Q_SIGNALS:
     void openTerminalRequested(const QString &absolutePath);
     void statusMessage(const QString &message);
     void repositoriesChanged();
+    void logCloseRequested();
 
 private:
     RepositoryView *viewAt(int index) const;
@@ -47,4 +50,5 @@ private:
     RepositoryHome *m_home;
     QTabWidget *m_tabs;
     QStringList m_closedRepositoryPaths;
+    bool m_logVisible = false;
 };

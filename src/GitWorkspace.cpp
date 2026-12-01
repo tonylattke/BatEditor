@@ -161,6 +161,8 @@ bool GitWorkspace::openRepository(const QString &path, bool activate, QString *e
                                  tr("%1 no es un repositorio Git.\n\n%2").arg(QDir::toNativeSeparators(repoPath), error));
     });
     connect(view, &RepositoryView::statusMessage, this, &GitWorkspace::statusMessage);
+    connect(view, &RepositoryView::logCloseRequested, this, &GitWorkspace::logCloseRequested);
+    view->setLogVisible(m_logVisible);
 
     const QSignalBlocker blocker(m_tabs);
     const int index = m_tabs->addTab(view, view->title());
@@ -258,6 +260,14 @@ void GitWorkspace::promptOpenRepository()
 RepositoryView *GitWorkspace::currentView() const
 {
     return viewAt(m_tabs->currentIndex());
+}
+
+void GitWorkspace::setLogVisible(bool visible)
+{
+    m_logVisible = visible;
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (RepositoryView *v = viewAt(i))
+            v->setLogVisible(visible);
 }
 
 void GitWorkspace::showHome()
