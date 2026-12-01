@@ -60,6 +60,7 @@ public:
 
     // Resultados de "Buscar en archivos"
     void setFindResults(const FindInFiles::Document &document);
+    FindInFiles::Document findResultsDocument() const { return m_results; }
     QList<FindInFiles::Location> matchLocations() const;   // en orden, para F4 / Shift+F4
     int matchIndexAtCursor() const;                        // coincidencia en la línea actual o -1
     void revealMatch(int index);                           // mueve el cursor a esa coincidencia

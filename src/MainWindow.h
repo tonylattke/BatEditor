@@ -5,6 +5,7 @@
 #include "ModeSwitch.h"
 
 #include <QMainWindow>
+#include <QList>
 #include <QPointer>
 #include <QSet>
 
@@ -88,6 +89,8 @@ private:
     void moveTabToWindow(EditorTab *tab, MainWindow *target);
     void receiveTab(EditorTab *tab);
     bool closeTab(int index);
+    void rememberClosedEditorTab(EditorTab *tab);
+    void reopenLastClosedEditorTab();
     bool maybeSave(EditorTab *tab);
     bool saveTab(EditorTab *tab);
     bool saveTabAs(EditorTab *tab);
@@ -170,6 +173,20 @@ private:
     FindInFilesPanel *m_findPanel = nullptr;
     QPointer<EditorTab> m_resultsTab;   // la última pestaña de resultados (F4 / Shift+F4)
     int m_resultIndex = -1;
+
+    struct ClosedEditorTab {
+        int kind = 0;   // EditorTab::Kind
+        QString path;
+        int untitledIndex = 1;
+        QString text;
+        int anchor = 0;
+        int position = 0;
+        QString languageOverride;
+        bool restoreBuffer = false;
+        QString diffTitle;
+        FindInFiles::Document findResults;
+    };
+    QList<ClosedEditorTab> m_closedEditorTabs;
 
     QFileSystemWatcher *m_fileWatcher = nullptr;
     QTimer *m_externalTimer = nullptr;   // agrupa los avisos (un guardado puede generar varios)

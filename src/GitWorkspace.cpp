@@ -8,6 +8,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QMenu>
@@ -87,6 +88,10 @@ GitWorkspace::GitWorkspace(QWidget *parent)
     connect(add, &QToolButton::clicked, this, &GitWorkspace::showHome);
     m_tabs->setCornerWidget(add, Qt::TopRightCorner);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int i) {
+        if (RepositoryView *view = viewAt(i))
+            m_closedRepositoryPaths.append(view->path());
+        while (m_closedRepositoryPaths.size() > 50)
+            m_closedRepositoryPaths.removeFirst();
         QWidget *w = m_tabs->widget(i);
         m_tabs->removeTab(i);
         w->deleteLater();
@@ -193,6 +198,26 @@ void GitWorkspace::closeCurrent()
 {
     if (m_tabs->currentIndex() >= 0)
         Q_EMIT m_tabs->tabCloseRequested(m_tabs->currentIndex());
+}
+
+void GitWorkspace::reopenLastClosed()
+{
+    while (!m_closedRepositoryPaths.isEmpty()) {
+        const QString path = m_closedRepositoryPaths.takeLast();
+        if (indexOfPath(path) >= 0) {
+            setCurrentRepository(path);
+            return;
+        }
+        QString error;
+        if (openRepository(path, true, &error))
+            return;
+        if (!QFileInfo::exists(path))
+            continue;
+        QMessageBox::warning(this, tr("Abrir repositorio"),
+                             tr("No se pudo reabrir %1.\n\n%2").arg(QDir::toNativeSeparators(path), error));
+        return;
+    }
+    Q_EMIT statusMessage(tr("No hay repositorios cerrados para reabrir."));
 }
 
 void GitWorkspace::switchRepository(int step)

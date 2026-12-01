@@ -906,6 +906,13 @@ void MainWindow::createMenus()
     QMenu *go = menuBar()->addMenu(tr("&Ir"));
     addMenuAction(go, tr("Ir a archivo…"), QKeySequence(Qt::CTRL | Qt::Key_P), this, &MainWindow::quickOpen);
     addMenuAction(go, tr("Ir a línea…"), QKeySequence(Qt::CTRL | Qt::Key_G), this, &MainWindow::goToLine);
+    addMenuAction(go, tr("Reabrir última pestaña cerrada"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this,
+                  [this] {
+                      if (m_modeSwitch->mode() == ModeSwitch::Git)
+                          m_git->reopenLastClosed();
+                      else
+                          reopenLastClosedEditorTab();
+                  });
     go->addSeparator();
     // En el modo Git cambian entre los repositorios abiertos; en el editor, entre archivos.
     // Ctrl+Tab además de Ctrl+AvPág (la anterior: Ctrl+RePág).
@@ -1580,6 +1587,7 @@ bool MainWindow::closeTab(int index)
         return true;
     if (!maybeSave(tab))
         return false;
+    rememberClosedEditorTab(tab);
     m_tabs->removeTab(index);
     if (tab->kind() == EditorTab::Kind::File)
         m_wordIndex->addText(tab->editor()->toPlainText());   // sus palabras siguen disponibles
@@ -1589,6 +1597,98 @@ bool MainWindow::closeTab(int index)
     syncWatchedFiles();
     scheduleHotExitSave();   // olvida su texto si se cerró sin guardar
     return true;
+}
+
+void MainWindow::rememberClosedEditorTab(EditorTab *tab)
+{
+    if (!tab)
+        return;
+    ClosedEditorTab entry;
+    entry.kind = int(tab->kind());
+    if (tab->kind() == EditorTab::Kind::File) {
+        entry.path = tab->filePath();
+        entry.untitledIndex = tab->untitledIndex();
+        entry.languageOverride = tab->languageOverride();
+        entry.restoreBuffer = tab->isUntitled() || tab->isModified();
+        const QTextCursor c = tab->editor()->textCursor();
+        entry.anchor = c.anchor();
+        entry.position = c.position();
+        if (entry.restoreBuffer)
+            entry.text = tab->editor()->toPlainText();
+    } else if (tab->kind() == EditorTab::Kind::FindResults) {
+        entry.findResults = tab->findResultsDocument();
+    } else if (tab->kind() == EditorTab::Kind::Diff) {
+        entry.diffTitle = tab->displayName();
+        entry.text = tab->editor()->toPlainText();
+    }
+    m_closedEditorTabs.append(entry);
+    while (m_closedEditorTabs.size() > 50)
+        m_closedEditorTabs.removeFirst();
+}
+
+void MainWindow::reopenLastClosedEditorTab()
+{
+    if (m_closedEditorTabs.isEmpty()) {
+        statusBar()->showMessage(tr("No hay pestañas cerradas para reabrir."), 2000);
+        return;
+    }
+    setMode(ModeSwitch::Editor);
+    const ClosedEditorTab entry = m_closedEditorTabs.takeLast();
+    const auto kind = static_cast<EditorTab::Kind>(entry.kind);
+    if (kind == EditorTab::Kind::File) {
+        EditorTab *tab = nullptr;
+        if (!entry.path.isEmpty() && QFileInfo::exists(entry.path)) {
+            if (!openFile(entry.path))
+                return;
+            tab = tabForPath(entry.path);
+            if (tab && entry.restoreBuffer) {
+                tab->editor()->setPlainText(entry.text);
+                tab->editor()->document()->setModified(true);
+            }
+        } else {
+            tab = newTab();
+            if (!entry.path.isEmpty())
+                tab->setFilePath(entry.path);
+            else
+                tab->setUntitledIndex(entry.untitledIndex);
+            tab->editor()->setPlainText(entry.text);
+            tab->editor()->document()->setModified(entry.restoreBuffer);
+            m_untitledCounter = qMax(m_untitledCounter, entry.untitledIndex);
+        }
+        if (!tab)
+            return;
+        if (!entry.languageOverride.isEmpty())
+            tab->setLanguageOverride(entry.languageOverride);
+        QTextCursor c = tab->editor()->textCursor();
+        const int length = tab->editor()->document()->characterCount() - 1;
+        c.setPosition(qBound(0, entry.anchor, length));
+        c.setPosition(qBound(0, entry.position, length), QTextCursor::KeepAnchor);
+        tab->editor()->setTextCursor(c);
+        tab->editor()->centerCursor();
+        m_tabs->setCurrentWidget(tab);
+        updateTabTitle(tab);
+        updateWindowTitle();
+        updateStatus();
+        tab->editor()->setFocus();
+        return;
+    }
+    if (kind == EditorTab::Kind::FindResults) {
+        EditorTab *tab = resultsTab(true);
+        tab->setFindResults(entry.findResults);
+        m_tabs->setCurrentWidget(tab);
+        updateTabTitle(tab);
+        tab->editor()->setFocus();
+        return;
+    }
+    if (kind == EditorTab::Kind::Diff) {
+        auto *tab = new EditorTab(EditorTab::Kind::Diff, m_tabs);
+        connect(tab->editor(), &CodeEditor::fontSizeStepRequested, this, &MainWindow::changeFontSize);
+        tab->editor()->setFont(Theme::editorFont(m_fontSize));
+        tab->setDiff(entry.diffTitle, entry.text);
+        const int index = m_tabs->addTab(tab, tab->displayName());
+        m_tabs->setCurrentIndex(index);
+        tab->editor()->setFocus();
+    }
 }
 
 void MainWindow::syncWatchedFiles()
@@ -1764,6 +1864,7 @@ void MainWindow::showShortcuts()
 <tr><td><b>Esc</b></td><td>Volver a un solo cursor</td></tr>
 <tr><td><b>Ctrl+/</b></td><td>Comentar / descomentar</td></tr>
 <tr><td><b>Ctrl+rueda del ratón</b></td><td>Aumentar / reducir el tamaño de la fuente</td></tr>
+<tr><td><b>Ctrl+Shift+T</b></td><td>Reabrir la última pestaña cerrada (archivo o repositorio)</td></tr>
 <tr><td><b>Ctrl+Tab / Ctrl+RePág</b></td><td>Pestaña siguiente / anterior (en el modo Git, entre repositorios)</td></tr>
 <tr><td><b>Tab / Shift+Tab, Enter</b></td><td>En la lista de autocompletado: siguiente / anterior, aceptar (Esc la cierra)</td></tr>
 <tr><td><b>Ctrl+Shift+D</b></td><td>Duplicar líneas</td></tr>

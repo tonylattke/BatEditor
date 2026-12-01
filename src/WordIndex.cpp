@@ -125,16 +125,34 @@ void WordIndex::setWords(const QStringList &words)
 
 void WordIndex::addText(const QString &text)
 {
-    bool changed = false;
-    for (const QString &w : extractWords(text)) {
-        const Entry entry(w.toLower(), w);
-        auto it = std::lower_bound(m_words.begin(), m_words.end(), entry);
-        if (it != m_words.end() && *it == entry)
-            continue;
-        m_words.insert(it, entry);
-        changed = true;
-    }
-    Q_UNUSED(changed);
+    // Mismos límites que la exploración de la carpeta: corre en el hilo de la interfaz
+    if (text.size() > kMaxFileSize || QStringView(text).left(8000).contains(QChar(0)))
+        return;
+    if (m_words.size() >= size_t(kMaxWords))
+        return;
+
+    std::vector<Entry> fresh;
+    for (const QString &w : extractWords(text))
+        fresh.emplace_back(w.toLower(), w);
+    std::sort(fresh.begin(), fresh.end());
+    fresh.erase(std::unique(fresh.begin(), fresh.end()), fresh.end());
+    fresh.erase(std::remove_if(fresh.begin(), fresh.end(),
+                               [this](const Entry &e) {
+                                   return std::binary_search(m_words.begin(), m_words.end(), e);
+                               }),
+                fresh.end());
+    if (fresh.empty())
+        return;
+    const size_t room = size_t(kMaxWords) - m_words.size();
+    if (fresh.size() > room)
+        fresh.resize(room);
+
+    std::vector<Entry> merged;
+    merged.reserve(m_words.size() + fresh.size());
+    std::merge(std::make_move_iterator(m_words.begin()), std::make_move_iterator(m_words.end()),
+               std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()),
+               std::back_inserter(merged));
+    m_words = std::move(merged);
 }
 
 QStringList WordIndex::wordsWithPrefix(const QString &prefix, int limit) const

@@ -22,6 +22,7 @@ public:
     QString currentRepositoryPath() const;
     void setCurrentRepository(const QString &path);
     void closeCurrent();
+    void reopenLastClosed();
     void switchRepository(int step);   // Ctrl+Tab / Ctrl+Shift+Tab: pestaña siguiente / anterior (circular)
     RepositoryView *currentView() const;
 
@@ -45,4 +46,5 @@ private:
     QStackedWidget *m_stack;
     RepositoryHome *m_home;
     QTabWidget *m_tabs;
+    QStringList m_closedRepositoryPaths;
 };

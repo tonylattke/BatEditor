@@ -216,6 +216,9 @@ void enableTabContextMenu(QTabWidget *tabs, std::function<void(QMenu *, int)> ex
             for (int i = from; i < to; ++i)
                 if (i != keep)
                     widgets << tabs->widget(i);
+            // Si no, cada cierre activaría (y maquetaría) la pestaña vecina
+            if (keep >= 0)
+                tabs->setCurrentIndex(keep);
             for (const QPointer<QWidget> &w : std::as_const(widgets)) {
                 const int i = w ? tabs->indexOf(w) : -1;
                 if (i < 0)
