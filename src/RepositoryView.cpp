@@ -110,6 +110,52 @@ QString formatDate(const QDateTime &dt)
     return QLocale().toString(dt, QStringLiteral("ddd d MMM yyyy, HH:mm"));
 }
 
+// Etiqueta que copia su texto al portapapeles con un click y lo confirma con un aviso flotante
+class CopyOnClickLabel : public QLabel
+{
+public:
+    CopyOnClickLabel(const QString &text, QWidget *parent)
+        : QLabel(text, parent)
+    {
+        setCursor(Qt::PointingHandCursor);
+        setToolTip(RepositoryView::tr("Click para copiar"));
+    }
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint())) {
+            QApplication::clipboard()->setText(text());
+            showCopiedBubble();
+        }
+        QLabel::mouseReleaseEvent(event);
+    }
+
+private:
+    // Hijo de la ventana y no un QToolTip: los tooltips de nivel superior no siempre se muestran (p. ej. en Wayland)
+    void showCopiedBubble()
+    {
+        QToolTip::hideText();
+        delete m_bubble;
+        QWidget *host = window();
+        const Theme::Colors &c = Theme::colors();
+        m_bubble = new QLabel(RepositoryView::tr("Copied"), host);
+        m_bubble->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_bubble->setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border-radius: 4px; padding: 2px 8px; }")
+                                    .arg(c.accent.name(), c.background.name()));
+        m_bubble->adjustSize();
+        const QPoint anchor = mapTo(host, QPoint(width() / 2, 0));
+        const int x = std::clamp(anchor.x() - m_bubble->width() / 2, 0, std::max(0, host->width() - m_bubble->width()));
+        const int y = std::max(0, anchor.y() - m_bubble->height() - 4);
+        m_bubble->move(x, y);
+        m_bubble->raise();
+        m_bubble->show();
+        QTimer::singleShot(1200, m_bubble, &QObject::deleteLater);
+    }
+
+    QPointer<QLabel> m_bubble;
+};
+
 // ---------------------------------------------------------------------------
 // Delegado de la lista de commits: línea de grafo, dos líneas de texto y etiquetas
 // ---------------------------------------------------------------------------
@@ -1722,9 +1768,10 @@ void RepositoryView::showCommit(const QString &commitId)
     addRow(tr("Fecha"), selectable(formatDate(d.authorTime)));
     if (d.committerName != d.authorName)
         addRow(tr("Confirmado por"), selectable(QStringLiteral("%1, %2").arg(d.committerName, formatDate(d.commitTime))));
-    auto *sha = selectable(d.id);
+    auto *sha = new CopyOnClickLabel(d.id, headerBox);
     sha->setFont(Theme::editorFont());
     addRow(tr("Commit"), sha);
+    grid->setAlignment(sha, Qt::AlignLeft);
     if (!d.parents.isEmpty()) {
         QStringList links;
         for (const QString &p : d.parents)
