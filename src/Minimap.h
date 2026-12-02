@@ -19,7 +19,7 @@ public:
     static constexpr int kMaxColumns = 110; // columnas dibujadas por línea
 
     // Geometría (también usada por las pruebas)
-    int lineAt(int y) const;                // línea (0..) bajo la coordenada y
+    int lineAt(int y) const;                // línea visual (0..) bajo la coordenada y
     QRect viewportRect() const;             // recuadro de la parte visible
 
 protected:
@@ -30,6 +30,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    // Las líneas del minimapa son las visuales del editor: los bloques plegados no ocupan sitio
+    int lineCount() const;
     int firstVisibleLine() const;
     int visibleLineCount() const;
     int maxFirstLine() const;

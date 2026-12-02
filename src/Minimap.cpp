@@ -29,8 +29,12 @@ Minimap::Minimap(CodeEditor *editor)
 // ---------------------------------------------------------------------------
 // Geometría
 // ---------------------------------------------------------------------------
-// Sin ajuste de línea el valor de la barra es el primer bloque visible; con ajuste
-// es la primera línea visual, que basta como aproximación.
+int Minimap::lineCount() const
+{
+    return qMax(1, m_editor->document()->lineCount());
+}
+
+// El valor de la barra es la primera línea visual (sin contar los bloques plegados)
 int Minimap::firstVisibleLine() const
 {
     return m_editor->verticalScrollBar()->value();
@@ -51,7 +55,7 @@ int Minimap::maxFirstLine() const
 // al editor, de modo que al final del archivo se ve su última línea.
 int Minimap::offset() const
 {
-    const int total = m_editor->blockCount() * kLineHeight;
+    const int total = lineCount() * kLineHeight;
     const int overflow = total - height();
     if (overflow <= 0 || maxFirstLine() == 0)
         return 0;
@@ -60,7 +64,7 @@ int Minimap::offset() const
 
 double Minimap::boxSpeed() const
 {
-    const int total = m_editor->blockCount() * kLineHeight;
+    const int total = lineCount() * kLineHeight;
     const int overflow = total - height();
     if (overflow <= 0 || maxFirstLine() == 0)
         return kLineHeight;
@@ -69,14 +73,14 @@ double Minimap::boxSpeed() const
 
 int Minimap::lineAt(int y) const
 {
-    return qBound(0, (y + offset()) / kLineHeight, qMax(0, m_editor->blockCount() - 1));
+    return qBound(0, (y + offset()) / kLineHeight, qMax(0, lineCount() - 1));
 }
 
 QRect Minimap::viewportRect() const
 {
     const int top = firstVisibleLine() * kLineHeight - offset();
     // Al final del archivo el editor puede mostrar menos líneas que su altura
-    const int lines = qMin(visibleLineCount(), m_editor->blockCount() - firstVisibleLine());
+    const int lines = qMin(visibleLineCount(), lineCount() - firstVisibleLine());
     const int h = qMax(kLineHeight * 2, lines * kLineHeight);
     return QRect(0, top, width(), h);
 }
@@ -112,13 +116,19 @@ void Minimap::paintEvent(QPaintEvent *event)
     const double charWidth = double(width() - left - 2) / kMaxColumns;
 
     // Línea del cursor
-    const int cursorLine = m_editor->textCursor().blockNumber();
-    if (cursorLine >= firstLine && cursorLine <= lastLine)
+    const QTextBlock cursorBlock = m_editor->textCursor().block();
+    const int cursorLine = cursorBlock.firstLineNumber();
+    if (cursorBlock.isVisible() && cursorLine >= firstLine && cursorLine <= lastLine)
         p.fillRect(QRect(0, cursorLine * kLineHeight - off, width(), kLineHeight), c.currentLine.lighter(140));
 
     std::vector<QColor> colors;
-    QTextBlock block = m_editor->document()->findBlockByNumber(firstLine);
-    for (int line = firstLine; block.isValid() && line <= lastLine; block = block.next(), ++line) {
+    for (QTextBlock block = m_editor->document()->findBlockByLineNumber(firstLine); block.isValid();
+         block = block.next()) {
+        if (!block.isVisible())
+            continue;
+        const int line = block.firstLineNumber();
+        if (line > lastLine)
+            break;
         const QString text = block.text();
         if (text.isEmpty())
             continue;
@@ -222,7 +232,7 @@ void Minimap::mouseReleaseEvent(QMouseEvent *event)
         // Un clic sin arrastrar lleva el cursor a esa línea
         const int line = m_pressLine;
         const int first = m_editor->verticalScrollBar()->value();
-        QTextCursor cursor(m_editor->document()->findBlockByNumber(line));
+        QTextCursor cursor(m_editor->document()->findBlockByLineNumber(line));
         m_editor->setTextCursor(cursor);
         scrollToFirstLine(first);              // setTextCursor no debe mover la vista
     }

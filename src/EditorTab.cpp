@@ -541,9 +541,12 @@ void EditorTab::setPreviewing(bool previewing)
         createCsvView();
     }
     if (previewing) {
-        if (formatted)
-            m_formattedHighlighter->setLanguage(
-                Languages::byName(kind == PreviewKind::Json ? QStringLiteral("JSON") : QStringLiteral("HTML / XML")));
+        if (formatted) {
+            const QString langName = kind == PreviewKind::Json ? QStringLiteral("JSON") : QStringLiteral("HTML / XML");
+            const LanguageDefinition &lang = Languages::byName(langName);
+            m_formattedHighlighter->setLanguage(lang);
+            m_formattedView->setFoldSyntax(foldSyntaxFor(lang));
+        }
         refreshPreview();
         QWidget *view = formatted                     ? static_cast<QWidget *>(m_formattedView)
                         : kind == PreviewKind::Csv ? static_cast<QWidget *>(m_csvView)
@@ -719,6 +722,7 @@ void EditorTab::applyLanguage(const QString &firstLine)
             sh->setLanguage(lang);
         m_editor->setLineCommentToken(lang.lineComment.isEmpty() ? QStringLiteral("#") : lang.lineComment);
         m_editor->setAutoPairs(autoPairsFor(lang), lang.name == QLatin1String("HTML / XML"));
+        m_editor->setFoldSyntax(foldSyntaxFor(lang));
         m_editor->setCompletionKeywords(lang.keywords + lang.types + lang.constants);
     }
     updatePreviewButton();
@@ -956,4 +960,23 @@ QString EditorTab::autoPairsFor(const LanguageDefinition &lang)
         if (!pairs.contains(q))
             pairs += QString(q) + q;
     return pairs;
+}
+
+// Las parejas (), [] y {} dentro de cadenas o comentarios no cuentan para el plegado.
+// En texto plano no hay ni cadenas ni comentarios, así que cuenta todo.
+FoldSyntax EditorTab::foldSyntaxFor(const LanguageDefinition &lang)
+{
+    FoldSyntax syntax;
+    if (!lang.lineComment.isEmpty())
+        syntax.lineComments << lang.lineComment;
+    for (const QString &token : lang.extraLineComments) {
+        if (!token.isEmpty() && !token.at(0).isLetter())   // "REM" de Batch solo cuenta al principio de la línea
+            syntax.lineComments << token;
+    }
+    syntax.blockCommentStart = lang.blockCommentStart;
+    syntax.blockCommentEnd = lang.blockCommentEnd;
+    syntax.stringDelimiters = lang.stringDelimiters;
+    if (lang.name == QLatin1String("Rust"))
+        syntax.stringDelimiters.remove(QLatin1Char('\''));
+    return syntax;
 }

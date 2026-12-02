@@ -1,5 +1,8 @@
 #pragma once
 
+#include "CodeFolding.h"
+
+#include <QHash>
 #include <QList>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
@@ -9,6 +12,7 @@
 
 class LineNumberArea;
 class QListWidget;
+class QTimer;
 class Minimap;
 
 // Editor de código con:
@@ -68,6 +72,16 @@ public:
     void indentSelection(bool unindent);
     void goToLine(int line);
 
+    // --- Plegado de bloques entre (), [] y {} que ocupan varias líneas ---
+    void setFoldSyntax(const FoldSyntax &syntax);
+    bool isFoldable(int blockNumber) const;
+    bool isFolded(int blockNumber) const;
+    void fold(int blockNumber);
+    void unfold(int blockNumber);
+    void toggleFold(int blockNumber);
+    void foldAtCursor();                            // Ctrl+Shift+[
+    void unfoldAtCursor();                          // Ctrl+Shift+]
+
     // --- Búsqueda ---
     struct SearchOptions {
         bool regex = false;
@@ -87,6 +101,8 @@ public:
     // --- Usado por LineNumberArea ---
     int lineNumberAreaWidth() const;
     void lineNumberAreaPaintEvent(QPaintEvent *event);
+    void lineNumberAreaMousePress(const QPoint &pos);
+    void lineNumberAreaMouseMove(const QPoint &pos);
 
 Q_SIGNALS:
     void cursorsChanged();
@@ -134,6 +150,18 @@ private:
     void updateLineNumberArea(const QRect &rect, int dy);
     void updateExtraSelections();
     void recomputeSearchMatches();
+
+    void recomputeFoldRanges();
+    void applyFolds();                              // visibilidad de los bloques según m_foldedAnchors
+    void revealBlock(int blockNumber);              // despliega los pliegues que ocultan ese bloque
+    int innermostFoldAt(int blockNumber) const;     // apertura del rango más interior que contiene la línea
+    int blockAtGutterY(int y) const;
+    QHash<int, int> m_foldRanges;                   // apertura -> cierre (solo rangos con líneas interiores)
+    QList<QTextCursor> m_foldedAnchors;             // inicio de las líneas plegadas (siguen las ediciones)
+    QHash<int, QRect> m_foldMarkerRects;            // marcador "⋯" de cada línea plegada, en el viewport
+    FoldSyntax m_foldSyntax;
+    QTimer *m_foldTimer = nullptr;
+    int m_foldHoverBlock = -1;
 
     LineNumberArea *m_lineNumberArea = nullptr;
     Minimap *m_minimap = nullptr;

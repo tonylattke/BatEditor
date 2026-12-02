@@ -12,11 +12,15 @@
 #include <QListWidget>
 #include <QRegularExpression>
 #include <QWheelEvent>
+#include <QMouseEvent>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextLayout>
+#include <QTimer>
 
 #include <algorithm>
 #include <functional>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // Margen de números de línea
@@ -24,11 +28,18 @@
 class LineNumberArea : public QWidget
 {
 public:
-    explicit LineNumberArea(CodeEditor *editor) : QWidget(editor), m_editor(editor) {}
+    explicit LineNumberArea(CodeEditor *editor) : QWidget(editor), m_editor(editor) { setMouseTracking(true); }
     QSize sizeHint() const override { return {m_editor->lineNumberAreaWidth(), 0}; }
 
 protected:
     void paintEvent(QPaintEvent *event) override { m_editor->lineNumberAreaPaintEvent(event); }
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            m_editor->lineNumberAreaMousePress(event->position().toPoint());
+    }
+    void mouseMoveEvent(QMouseEvent *event) override { m_editor->lineNumberAreaMouseMove(event->position().toPoint()); }
+    void leaveEvent(QEvent *) override { m_editor->lineNumberAreaMouseMove(QPoint(-1, -1)); }
 
 private:
     CodeEditor *m_editor;
@@ -37,6 +48,7 @@ private:
 namespace {
 
 constexpr int kMaxSearchMatches = 10000;
+constexpr int kFoldColumnWidth = 16;
 
 QString leadingWhitespace(const QString &line)
 {
@@ -52,6 +64,25 @@ QString normalizedSelection(const QTextCursor &c)
     s.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
     s.replace(QChar::LineSeparator, QLatin1Char('\n'));
     return s;
+}
+
+// Ctrl+Shift+[ pliega (-1) y Ctrl+Shift+] despliega (+1). Con Shift, según la
+// distribución del teclado llega la tecla del corchete o la de la llave.
+int isFoldKey(const QKeyEvent *e)
+{
+    const auto mods = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+    if (mods != (Qt::ControlModifier | Qt::ShiftModifier))
+        return 0;
+    switch (e->key()) {
+    case Qt::Key_BracketLeft:
+    case Qt::Key_BraceLeft:
+        return -1;
+    case Qt::Key_BracketRight:
+    case Qt::Key_BraceRight:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 bool cursorLess(const QTextCursor &a, const QTextCursor &b)
@@ -88,13 +119,20 @@ CodeEditor::CodeEditor(QWidget *parent)
     connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
     connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateLineNumberArea);
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        if (!m_foldedAnchors.isEmpty())
+            revealBlock(textCursor().blockNumber());
         updateExtraSelections();
         Q_EMIT cursorsChanged();
     });
     connect(this, &QPlainTextEdit::selectionChanged, this, &CodeEditor::updateExtraSelections);
+    m_foldTimer = new QTimer(this);
+    m_foldTimer->setSingleShot(true);
+    m_foldTimer->setInterval(150);
+    connect(m_foldTimer, &QTimer::timeout, this, &CodeEditor::recomputeFoldRanges);
     connect(document(), &QTextDocument::contentsChanged, this, [this] {
         if (m_searchActive)
             recomputeSearchMatches();
+        m_foldTimer->start();
         viewport()->update();
     });
 
@@ -153,7 +191,7 @@ int CodeEditor::lineNumberAreaWidth() const
         ++digits;
     }
     digits = qMax(digits, 3);
-    return 20 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + kFoldColumnWidth;
 }
 
 void CodeEditor::updateLineNumberAreaWidth()
@@ -206,14 +244,32 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
     int blockNumber = block.blockNumber();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     int bottom = top + qRound(blockBoundingRect(block).height());
-    const int width = m_lineNumberArea->width() - 12;
+    const int width = m_lineNumberArea->width() - kFoldColumnWidth - 2;
+    const int lineHeight = fontMetrics().height();
+    const qreal arrow = qBound(3.0, lineHeight * 0.22, 6.0);
+    painter.setRenderHint(QPainter::Antialiasing);
 
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
             const bool active = activeLines.contains(blockNumber);
             painter.setPen(active ? colors.lineNumberActive : colors.lineNumber);
-            painter.drawText(0, top, width, fontMetrics().height(), Qt::AlignRight,
-                             QString::number(blockNumber + 1));
+            painter.drawText(0, top, width, lineHeight, Qt::AlignRight, QString::number(blockNumber + 1));
+
+            if (m_foldRanges.contains(blockNumber)) {
+                const bool folded = isFolded(blockNumber);
+                const QPointF c(m_lineNumberArea->width() - kFoldColumnWidth / 2.0, top + lineHeight / 2.0);
+                QPolygonF tri;
+                if (folded)
+                    tri << QPointF(c.x() - arrow * 0.6, c.y() - arrow) << QPointF(c.x() + arrow * 0.8, c.y())
+                        << QPointF(c.x() - arrow * 0.6, c.y() + arrow);
+                else
+                    tri << QPointF(c.x() - arrow, c.y() - arrow * 0.6) << QPointF(c.x() + arrow, c.y() - arrow * 0.6)
+                        << QPointF(c.x(), c.y() + arrow * 0.8);
+                const bool hot = folded || blockNumber == m_foldHoverBlock;
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(hot ? colors.lineNumberActive : colors.lineNumber);
+                painter.drawPolygon(tri);
+            }
         }
         block = block.next();
         top = bottom;
@@ -248,9 +304,41 @@ void CodeEditor::wheelEvent(QWheelEvent *e)
 void CodeEditor::paintEvent(QPaintEvent *e)
 {
     QPlainTextEdit::paintEvent(e);
+    QPainter painter(viewport());
+
+    m_foldMarkerRects.clear();
+    if (!m_foldedAnchors.isEmpty()) {
+        const Theme::Colors &colors = Theme::colors();
+        const QFontMetrics fm = fontMetrics();
+        const QString dots = QStringLiteral("⋯");
+        const int markerWidth = fm.horizontalAdvance(dots) + 10;
+        const QPointF offset = contentOffset();
+        for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+            if (!block.isVisible())
+                continue;
+            const QRectF geom = blockBoundingGeometry(block).translated(offset);
+            if (geom.top() > e->rect().bottom())
+                break;
+            if (!isFolded(block.blockNumber()))
+                continue;
+            const QTextLayout *layout = block.layout();
+            if (!layout || layout->lineCount() == 0)
+                continue;
+            const QTextLine line = layout->lineAt(layout->lineCount() - 1);
+            const int x = int(geom.left() + line.x() + line.naturalTextWidth()) + 6;
+            const int y = int(geom.top() + line.y());
+            const QRect r(x, y + 2, markerWidth, int(line.height()) - 4);
+            m_foldMarkerRects.insert(block.blockNumber(), r);
+            painter.setPen(colors.border.lighter(130));
+            painter.setBrush(colors.currentLine);
+            painter.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+            painter.setPen(colors.lineNumberActive);
+            painter.drawText(r, Qt::AlignCenter, dots);
+        }
+    }
+
     if (m_extraCursors.isEmpty())
         return;
-    QPainter painter(viewport());
     const QColor caret = Theme::colors().caret;
     for (const QTextCursor &c : std::as_const(m_extraCursors)) {
         const QRect r = cursorRect(c);
@@ -889,6 +977,218 @@ void CodeEditor::goToLine(int line)
 }
 
 // ---------------------------------------------------------------------------
+// Plegado
+// ---------------------------------------------------------------------------
+void CodeEditor::setFoldSyntax(const FoldSyntax &syntax)
+{
+    m_foldSyntax = syntax;
+    recomputeFoldRanges();
+}
+
+bool CodeEditor::isFoldable(int blockNumber) const
+{
+    return m_foldRanges.contains(blockNumber);
+}
+
+bool CodeEditor::isFolded(int blockNumber) const
+{
+    for (const QTextCursor &anchor : m_foldedAnchors) {
+        if (anchor.blockNumber() == blockNumber)
+            return true;
+    }
+    return false;
+}
+
+void CodeEditor::fold(int blockNumber)
+{
+    if (m_foldTimer->isActive())
+        recomputeFoldRanges();
+    const auto it = m_foldRanges.constFind(blockNumber);
+    if (it == m_foldRanges.cend() || isFolded(blockNumber))
+        return;
+    const int close = it.value();
+    const QTextBlock header = document()->findBlockByNumber(blockNumber);
+
+    // Los cursores que quedarían ocultos pasan al final de la línea de cabecera
+    auto inside = [&](const QTextCursor &c) { return c.blockNumber() > blockNumber && c.blockNumber() < close; };
+    m_extraCursors.erase(std::remove_if(m_extraCursors.begin(), m_extraCursors.end(), inside), m_extraCursors.end());
+    if (inside(textCursor())) {
+        QTextCursor c(header);
+        c.movePosition(QTextCursor::EndOfBlock);
+        setTextCursor(c);
+    }
+
+    m_foldedAnchors << QTextCursor(header);
+    applyFolds();
+}
+
+void CodeEditor::unfold(int blockNumber)
+{
+    const int before = m_foldedAnchors.size();
+    m_foldedAnchors.erase(std::remove_if(m_foldedAnchors.begin(), m_foldedAnchors.end(),
+                                         [blockNumber](const QTextCursor &a) { return a.blockNumber() == blockNumber; }),
+                          m_foldedAnchors.end());
+    if (m_foldedAnchors.size() != before)
+        applyFolds();
+}
+
+void CodeEditor::toggleFold(int blockNumber)
+{
+    if (isFolded(blockNumber))
+        unfold(blockNumber);
+    else
+        fold(blockNumber);
+}
+
+int CodeEditor::innermostFoldAt(int blockNumber) const
+{
+    int best = -1;
+    for (auto it = m_foldRanges.cbegin(); it != m_foldRanges.cend(); ++it) {
+        if (it.key() <= blockNumber && blockNumber <= it.value() && it.key() > best && !isFolded(it.key()))
+            best = it.key();
+    }
+    return best;
+}
+
+void CodeEditor::foldAtCursor()
+{
+    if (m_foldTimer->isActive())
+        recomputeFoldRanges();
+    const int open = innermostFoldAt(textCursor().blockNumber());
+    if (open >= 0)
+        fold(open);
+}
+
+void CodeEditor::unfoldAtCursor()
+{
+    const int line = textCursor().blockNumber();
+    if (isFolded(line)) {
+        unfold(line);
+        return;
+    }
+    int best = -1;
+    for (const QTextCursor &anchor : std::as_const(m_foldedAnchors)) {
+        const int open = anchor.blockNumber();
+        const auto it = m_foldRanges.constFind(open);
+        if (it != m_foldRanges.cend() && open <= line && line <= it.value() && open > best)
+            best = open;
+    }
+    if (best >= 0)
+        unfold(best);
+}
+
+void CodeEditor::revealBlock(int blockNumber)
+{
+    const int before = m_foldedAnchors.size();
+    m_foldedAnchors.erase(std::remove_if(m_foldedAnchors.begin(), m_foldedAnchors.end(),
+                                         [&](const QTextCursor &a) {
+                                             const int open = a.blockNumber();
+                                             const auto it = m_foldRanges.constFind(open);
+                                             return it != m_foldRanges.cend() && open < blockNumber
+                                                 && blockNumber < it.value();
+                                         }),
+                          m_foldedAnchors.end());
+    if (m_foldedAnchors.size() != before)
+        applyFolds();
+}
+
+void CodeEditor::recomputeFoldRanges()
+{
+    m_foldTimer->stop();
+    QHash<int, int> ranges = CodeFolding::computeFoldRanges(document(), m_foldSyntax);
+    for (auto it = ranges.begin(); it != ranges.end();) {
+        if (it.value() <= it.key() + 1)   // sin líneas interiores que ocultar
+            it = ranges.erase(it);
+        else
+            ++it;
+    }
+    m_foldRanges = std::move(ranges);
+    applyFolds();
+    m_lineNumberArea->update();
+}
+
+void CodeEditor::applyFolds()
+{
+    // Se descartan las anclas repetidas y las que ya no abren un rango (p. ej. se borró la llave)
+    QList<int> folded;
+    QList<QTextCursor> kept;
+    for (const QTextCursor &anchor : std::as_const(m_foldedAnchors)) {
+        const int open = anchor.blockNumber();
+        if (m_foldRanges.contains(open) && !folded.contains(open)) {
+            folded << open;
+            kept << anchor;
+        }
+    }
+    m_foldedAnchors = kept;
+    std::sort(folded.begin(), folded.end());
+
+    std::vector<char> hidden(size_t(blockCount()), 0);
+    int hiddenUntil = -1;
+    for (int open : std::as_const(folded)) {
+        const int last = m_foldRanges.value(open) - 1;
+        for (int i = qMax(open + 1, hiddenUntil + 1); i <= last && i < int(hidden.size()); ++i)
+            hidden[size_t(i)] = 1;
+        hiddenUntil = qMax(hiddenUntil, last);
+    }
+
+    int dirtyFrom = -1;
+    int dirtyTo = -1;
+    int number = 0;
+    for (QTextBlock block = document()->firstBlock(); block.isValid(); block = block.next(), ++number) {
+        const bool visible = !hidden[size_t(number)];
+        if (block.isVisible() == visible)
+            continue;
+        block.setVisible(visible);
+        if (dirtyFrom < 0)
+            dirtyFrom = block.position();
+        dirtyTo = block.position() + block.length();
+    }
+    if (dirtyFrom >= 0) {
+        document()->markContentsDirty(dirtyFrom, dirtyTo - dirtyFrom);
+        ensureCursorVisible();
+    }
+    viewport()->update();
+    m_lineNumberArea->update();
+    if (m_minimap)
+        m_minimap->update();
+}
+
+int CodeEditor::blockAtGutterY(int y) const
+{
+    QTextBlock block = firstVisibleBlock();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    while (block.isValid() && top <= y) {
+        const int bottom = top + qRound(blockBoundingRect(block).height());
+        if (block.isVisible() && y < bottom)
+            return block.blockNumber();
+        top = bottom;
+        block = block.next();
+    }
+    return -1;
+}
+
+void CodeEditor::lineNumberAreaMousePress(const QPoint &pos)
+{
+    if (pos.x() < m_lineNumberArea->width() - kFoldColumnWidth - 4)
+        return;
+    const int block = blockAtGutterY(pos.y());
+    if (block >= 0 && m_foldRanges.contains(block))
+        toggleFold(block);
+}
+
+void CodeEditor::lineNumberAreaMouseMove(const QPoint &pos)
+{
+    const int block = pos.y() >= 0 ? blockAtGutterY(pos.y()) : -1;
+    const int hover = m_foldRanges.contains(block) ? block : -1;
+    const bool overArrow = hover >= 0 && pos.x() >= m_lineNumberArea->width() - kFoldColumnWidth - 4;
+    m_lineNumberArea->setCursor(overArrow ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    if (hover != m_foldHoverBlock) {
+        m_foldHoverBlock = hover;
+        m_lineNumberArea->update();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Teclado y ratón
 // ---------------------------------------------------------------------------
 bool CodeEditor::isEditorCommand(QKeyEvent *e) const
@@ -904,6 +1204,8 @@ bool CodeEditor::isEditorCommand(QKeyEvent *e) const
     if (mods == (Qt::ControlModifier | Qt::AltModifier) && (key == Qt::Key_Up || key == Qt::Key_Down))
         return true;
     if (mods == Qt::AltModifier && key == Qt::Key_F3)
+        return true;
+    if (isFoldKey(e) != 0)
         return true;
     if (e->matches(QKeySequence::Copy) || e->matches(QKeySequence::Cut) || e->matches(QKeySequence::Paste))
         return true;
@@ -930,6 +1232,13 @@ bool CodeEditor::handleEditorCommand(QKeyEvent *e)
     if (mods == (Qt::ControlModifier | Qt::AltModifier) && key == Qt::Key_Up) { addCursorAbove(); return true; }
     if (mods == (Qt::ControlModifier | Qt::AltModifier) && key == Qt::Key_Down) { addCursorBelow(); return true; }
     if (mods == Qt::AltModifier && key == Qt::Key_F3) { selectAllOccurrencesOfSelection(); return true; }
+    if (const int fold = isFoldKey(e)) {
+        if (fold < 0)
+            foldAtCursor();
+        else
+            unfoldAtCursor();
+        return true;
+    }
     if (key == Qt::Key_Escape && !m_extraCursors.isEmpty()) { clearExtraCursors(); return true; }
     return false;
 }
@@ -1119,6 +1428,15 @@ bool CodeEditor::handleMultiCursorKey(QKeyEvent *e)
 void CodeEditor::mousePressEvent(QMouseEvent *e)
 {
     hideCompletion();
+    if (e->button() == Qt::LeftButton && !m_foldMarkerRects.isEmpty()) {
+        const QPoint pos = e->position().toPoint();
+        for (auto it = m_foldMarkerRects.cbegin(); it != m_foldMarkerRects.cend(); ++it) {
+            if (it.value().contains(pos)) {
+                unfold(it.key());
+                return;
+            }
+        }
+    }
     if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ControlModifier)
         && !(e->modifiers() & Qt::ShiftModifier)) {
         // Ctrl+clic: añade (o quita) un cursor

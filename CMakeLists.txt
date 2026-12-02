@@ -73,6 +73,7 @@ set(BATCODE_SOURCES
     src/SyntaxHighlighter.h    src/SyntaxHighlighter.cpp
     src/DiffHighlighter.h      src/DiffHighlighter.cpp
     src/CodeEditor.h           src/CodeEditor.cpp
+    src/CodeFolding.h          src/CodeFolding.cpp
     src/Minimap.h              src/Minimap.cpp
     src/WordIndex.h            src/WordIndex.cpp
     src/SingleInstance.h       src/SingleInstance.cpp

@@ -6,6 +6,7 @@
 #include <QWidget>
 
 struct LanguageDefinition;
+struct FoldSyntax;
 
 class CodeEditor;
 class CsvModel;
@@ -89,6 +90,7 @@ private:
     void applyLanguage(const QString &firstLine);   // la primera línea sirve para el shebang
     void applyLanguage();
     static QString autoPairsFor(const LanguageDefinition &lang);
+    static FoldSyntax foldSyntaxFor(const LanguageDefinition &lang);
     static bool readText(const QString &path, QString *text, QByteArray *bytes, QString *error);
     void rememberDisk(const QByteArray &bytes);
 
