@@ -7,6 +7,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <atomic>
+#include <memory>
 #include <optional>
 
 class FileDiffWidget;
@@ -150,6 +152,9 @@ private:
     QString repositoryStateKey(const QList<GitRepository::FileChange> &staged) const;
     void loadWorkingChanges();   // rellena m_stagedChanges y m_unstagedChanges
     void reloadLocations();
+    // Calcula en segundo plano la rama y los cambios de cada submódulo y worktree
+    void refreshLocationStates();
+    void applyLocationState(QTreeWidgetItem *item, const GitRepository::WorkState &state);
     void reloadCommits();
     void showSelection();
     void showWorkingDirectory();
@@ -215,6 +220,9 @@ private:
     bool m_materializeQueued = false;
     QSet<QString> m_collapsedSections;   // ids de las secciones plegadas
     QHash<QString, QList<FileRef>> m_sectionFiles;  // archivos de cada sección mostrada
+    // Descarta resultados de recargas anteriores; los hilos de fondo también lo leen
+    std::shared_ptr<std::atomic<int>> m_locationStateGeneration = std::make_shared<std::atomic<int>>(0);
+    QHash<QString, GitRepository::WorkState> m_locationStates;   // ruta absoluta -> último estado
 
     // Operaciones remotas
     QProcess *m_process = nullptr;

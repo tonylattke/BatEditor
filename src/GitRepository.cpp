@@ -204,6 +204,47 @@ bool GitRepository::init(const QString &path, QString *error)
     return true;
 }
 
+GitRepository::WorkState GitRepository::workState(const QString &path)
+{
+    WorkState state;
+    const QString root = QDir::cleanPath(path);
+    if (!QFileInfo::exists(QDir(root).filePath(QStringLiteral(".git"))))
+        return state;
+    GitRepository repo;
+    if (!repo.open(root) || repo.m_workdir != root)
+        return state;
+    state.initialized = true;
+
+    git_reference *raw = nullptr;
+    if (git_repository_head(&raw, repo.m_repo) == 0) {
+        ReferencePtr head(raw);
+        if (const git_oid *oid = git_reference_target(head.get())) {
+            char buf[9] = {};
+            git_oid_tostr(buf, sizeof(buf), oid);
+            state.shortId = QString::fromLatin1(buf);
+        }
+        if (git_repository_head_detached(repo.m_repo) != 1)
+            state.branch = QString::fromUtf8(git_reference_shorthand(head.get()));
+    } else {
+        state.branch = repo.branchName();
+    }
+
+    git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+    opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
+    opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
+    git_status_list *listRaw = nullptr;
+    if (git_status_list_new(&listRaw, repo.m_repo, &opts) == 0) {
+        StatusListPtr list(listRaw);
+        const size_t count = git_status_list_entrycount(list.get());
+        for (size_t i = 0; i < count; ++i) {
+            const git_status_entry *e = git_status_byindex(list.get(), i);
+            if (e && e->status != GIT_STATUS_CURRENT && !(e->status & GIT_STATUS_IGNORED))
+                ++state.changes;
+        }
+    }
+    return state;
+}
+
 bool GitRepository::open(const QString &path)
 {
     close();

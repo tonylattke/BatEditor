@@ -501,6 +501,11 @@ EN = {
     'Doble clic para abrir el submódulo en una pestaña': 'Double-click to open the submodule in a tab',
     'Abrir submódulo en una pestaña': 'Open Submodule in a Tab',
     'Submódulo sin inicializar': 'Uninitialized Submodule',
+    'sin inicializar': 'not initialized',
+    'Rama: %1': 'Branch: %1',
+    'HEAD desacoplado en %1': 'Detached HEAD at %1',
+    'Sin cambios locales': 'No local changes',
+    'Archivos con cambios: %1': 'Changed files: %1',
     'El submódulo «%1» todavía no está descargado.\n\n¿Inicializarlo ahora (git submodule update --init)?':
         'Submodule "%1" has not been downloaded yet.\n\nInitialize it now (git submodule update --init)?',
     # Menú contextual de ramas

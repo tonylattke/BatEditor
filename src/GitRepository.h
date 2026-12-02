@@ -56,6 +56,12 @@ public:
         };
         QList<WorktreeInfo> worktrees;
     };
+    struct WorkState {
+        bool initialized = false;   // hay un repositorio propio en la carpeta (submódulo descargado)
+        QString branch;             // rama comprobada; vacía con HEAD desacoplado
+        QString shortId;            // 8 caracteres del commit de HEAD
+        int changes = 0;            // archivos distintos con cambios (índice, directorio, sin seguimiento)
+    };
     struct CommitDetails {
         QString id;
         QString summary;
@@ -94,6 +100,9 @@ public:
     static QString gitExecutable();
     // Crea un repositorio vacío en `path` (git init).
     static bool init(const QString &path, QString *error = nullptr);
+    // Rama y número de cambios del repositorio cuya raíz es exactamente `path`. Abre su propio
+    // repositorio, así que se puede llamar desde otro hilo.
+    static WorkState workState(const QString &path);
 
     // Busca un repositorio en `path` o en cualquiera de sus carpetas padre.
     bool open(const QString &path);

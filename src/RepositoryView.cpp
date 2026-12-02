@@ -47,6 +47,7 @@
 #include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTextCursor>
+#include <QThreadPool>
 #include <QTime>
 #include <QTimer>
 #include <QToolButton>
@@ -90,6 +91,10 @@ enum Roles {
     CodeRole,     // Archivos: código de estado
     RemoteRole,   // Ubicaciones: remoto de una rama remota ("origin")
     GraphRole,    // Commits: CommitGraph::Row de la fila
+    BadgeRole,    // Ubicaciones: rama o commit de un submódulo / worktree
+    ChangesRole,  // Ubicaciones: archivos con cambios (-1 = aún sin calcular)
+    BadgeMutedRole, // Ubicaciones: la etiqueta es un aviso ("sin inicializar"), no una rama
+    BaseTipRole,  // Ubicaciones: tooltip sin el estado calculado en segundo plano
 };
 
 enum RefKind { RefNone, RefBranch, RefRemoteBranch, RefTag, RefStash, RefSubmodule, RefFolder, RefWorktree,
@@ -270,6 +275,87 @@ private:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Delegado de Ubicaciones: rama y número de cambios a la derecha (submódulos, worktrees)
+// ---------------------------------------------------------------------------
+class LocationDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QString badge = index.data(BadgeRole).toString();
+        const int changes = index.data(ChangesRole).toInt();
+        if (badge.isEmpty() && changes <= 0) {
+            QStyledItemDelegate::paint(p, option, index);
+            return;
+        }
+
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget ? widget->style() : QApplication::style();
+        const Theme::Colors &c = Theme::colors();
+
+        QFont small = opt.font;
+        if (small.pointSizeF() > 0)
+            small.setPointSizeF(small.pointSizeF() * 0.92);
+        const QFontMetrics sfm(small);
+        const QFontMetrics fm(opt.font);
+        constexpr int kPad = 5;
+        constexpr int kGap = 4;
+        constexpr int kMinBranch = 40;
+        const int height = sfm.height() + 2;
+        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, widget);
+        const int right = opt.rect.right() - 6;
+
+        const QString count = changes > 0 ? QString::number(changes) : QString();
+        const int countW = count.isEmpty() ? 0 : sfm.horizontalAdvance(count) + 2 * kPad;
+        const int minName = std::min(fm.horizontalAdvance(opt.text), 60);
+        const int room = right - textRect.left() - minName - 8 - countW - (countW ? kGap : 0);
+        QString branch = badge;
+        int branchW = 0;
+        if (!branch.isEmpty()) {
+            const int full = sfm.horizontalAdvance(branch) + 2 * kPad;
+            if (full <= room) {
+                branchW = full;
+            } else if (room >= kMinBranch) {
+                branch = sfm.elidedText(branch, Qt::ElideMiddle, room - 2 * kPad);
+                branchW = sfm.horizontalAdvance(branch) + 2 * kPad;
+            } else {
+                branch.clear();
+            }
+        }
+        const int badgesW = countW + branchW + (countW && branchW ? kGap : 0);
+        opt.text = fm.elidedText(opt.text, Qt::ElideRight, std::max(0, right - badgesW - 8 - textRect.left()));
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, p, widget);
+
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setFont(small);
+        const int top = opt.rect.top() + (opt.rect.height() - height) / 2;
+        int x = right;
+        auto drawBadge = [&](const QString &text, int width, const QColor &bg, const QColor &fg) {
+            x -= width;
+            const QRect r(x, top, width, height);
+            QPainterPath path;
+            path.addRoundedRect(r, 3, 3);
+            p->fillPath(path, bg);
+            p->setPen(fg);
+            p->drawText(r, Qt::AlignCenter, text);
+            x -= kGap;
+        };
+        if (countW)
+            drawBadge(count, countW, c.modified, c.background);
+        if (branchW) {
+            const bool muted = index.data(BadgeMutedRole).toBool();
+            drawBadge(branch, branchW, muted ? c.panel : c.border.lighter(130), muted ? c.muted : c.foreground);
+        }
+        p->restore();
+    }
+};
+
 QLabel *mutedLabel(const QString &text, QWidget *parent)
 {
     auto *l = new QLabel(text, parent);
@@ -433,6 +519,7 @@ void RepositoryView::buildUi()
     m_locations->setColumnCount(1);
     m_locations->setIndentation(12);
     m_locations->setUniformRowHeights(true);
+    m_locations->setItemDelegate(new LocationDelegate(m_locations));
     m_locations->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_locations, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem *item, int) { onLocationClicked(item); });
@@ -848,8 +935,12 @@ void RepositoryView::reloadLocations()
     }
 
     QTreeWidgetItem *subs = group(QStringLiteral("submodules"), tr("Submódulos"), loc.submodules.size());
-    for (const QString &s : loc.submodules)
-        child(subs, s, QString(), RefSubmodule)->setToolTip(0, tr("Doble clic para abrir el submódulo en una pestaña"));
+    for (const QString &s : loc.submodules) {
+        QTreeWidgetItem *it = child(subs, s, QDir::cleanPath(absolutePath(s)), RefSubmodule);
+        it->setData(0, ChangesRole, -1);
+        it->setData(0, BaseTipRole, tr("Doble clic para abrir el submódulo en una pestaña"));
+        it->setToolTip(0, it->data(0, BaseTipRole).toString());
+    }
 
     QTreeWidgetItem *wts = group(QStringLiteral("worktrees"), tr("Worktrees"), loc.worktrees.size());
     for (const auto &w : loc.worktrees) {
@@ -872,16 +963,84 @@ void RepositoryView::reloadLocations()
             tip += QLatin1Char('\n') + tr("El directorio de trabajo no es válido; «Reparar» o «Poda» puede ayudar.");
         if (w.prunable)
             tip += QLatin1Char('\n') + tr("Se puede podar (enlace huérfano en .git).");
-        it->setToolTip(0, tip + QLatin1Char('\n') + tr("Doble clic para abrir en una pestaña Git"));
-        if (!w.branch.isEmpty())
-            it->setText(0, label + QLatin1Char('\n') + w.branch);
+        tip += QLatin1Char('\n') + tr("Doble clic para abrir en una pestaña Git");
+        it->setData(0, BaseTipRole, tip);
+        it->setToolTip(0, tip);
+        it->setData(0, BadgeRole, w.branch);
+        it->setData(0, ChangesRole, -1);
         if (w.isCurrent) {
             QFont f = it->font(0);
             f.setBold(true);
             it->setFont(0, f);
             it->setForeground(0, Theme::colors().accent);
         }
+        if (!w.valid || w.prunable)
+            it->setData(0, ChangesRole, QVariant());
     }
+    refreshLocationStates();
+}
+
+void RepositoryView::refreshLocationStates()
+{
+    const int generation = ++*m_locationStateGeneration;
+    QStringList paths;
+    for (QTreeWidgetItemIterator it(m_locations); *it; ++it) {
+        const int kind = (*it)->data(0, RefKindRole).toInt();
+        if ((kind != RefSubmodule && kind != RefWorktree) || !(*it)->data(0, ChangesRole).isValid())
+            continue;
+        const QString path = (*it)->data(0, TargetRole).toString();
+        if (const auto cached = m_locationStates.constFind(path); cached != m_locationStates.cend())
+            applyLocationState(*it, *cached);
+        paths << path;
+    }
+
+    const std::shared_ptr<std::atomic<int>> current = m_locationStateGeneration;
+    const QPointer<RepositoryView> self(this);
+    for (const QString &path : std::as_const(paths)) {
+        QThreadPool::globalInstance()->start([current, generation, self, path] {
+            if (*current != generation)
+                return;
+            const GitRepository::WorkState state = GitRepository::workState(path);
+            if (*current != generation)
+                return;
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [current, generation, self, path, state] {
+                if (!self || *current != generation)
+                    return;
+                self->m_locationStates.insert(path, state);
+                for (QTreeWidgetItemIterator it(self->m_locations); *it; ++it) {
+                    const int kind = (*it)->data(0, RefKindRole).toInt();
+                    if ((kind == RefSubmodule || kind == RefWorktree)
+                        && (*it)->data(0, TargetRole).toString() == path)
+                        self->applyLocationState(*it, state);
+                }
+            }, Qt::QueuedConnection);
+        });
+    }
+}
+
+void RepositoryView::applyLocationState(QTreeWidgetItem *item, const GitRepository::WorkState &state)
+{
+    const bool submodule = item->data(0, RefKindRole).toInt() == RefSubmodule;
+    const QString baseTip = item->data(0, BaseTipRole).toString();
+    if (!state.initialized) {
+        if (submodule) {
+            item->setData(0, BadgeRole, tr("sin inicializar"));
+            item->setData(0, BadgeMutedRole, true);
+            item->setToolTip(0, tr("Submódulo sin inicializar") + QLatin1Char('\n') + baseTip);
+        }
+        item->setData(0, ChangesRole, 0);
+        return;
+    }
+    item->setData(0, BadgeMutedRole, false);
+    item->setData(0, BadgeRole, state.branch.isEmpty() ? state.shortId : state.branch);
+    item->setData(0, ChangesRole, state.changes);
+    QStringList lines;
+    if (submodule)
+        lines << (state.branch.isEmpty() ? tr("HEAD desacoplado en %1").arg(state.shortId)
+                                         : tr("Rama: %1").arg(state.branch));
+    lines << (state.changes == 0 ? tr("Sin cambios locales") : tr("Archivos con cambios: %1").arg(state.changes));
+    lines << baseTip;
+    item->setToolTip(0, lines.join(QLatin1Char('\n')));
 }
 
 void RepositoryView::reloadCommits()
@@ -1482,6 +1641,9 @@ void RepositoryView::selectCommit(const QString &commitId)
 void RepositoryView::onLocationClicked(QTreeWidgetItem *item)
 {
     if (!item || !item->parent())
+        return;
+    const int kind = item->data(0, RefKindRole).toInt();
+    if (kind == RefSubmodule || kind == RefWorktree)   // TargetRole es una carpeta, no un commit
         return;
     const QString target = item->data(0, TargetRole).toString();
     if (!target.isEmpty())
