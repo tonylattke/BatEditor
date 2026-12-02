@@ -706,6 +706,23 @@ void RepositoryView::setLogVisible(bool visible)
     bar->setValue(bar->maximum());
 }
 
+void RepositoryView::applyDefaultSplitterSizes()
+{
+    // Una pestaña en segundo plano se maqueta primero con un tamaño mínimo: si los paneles con
+    // stretch 0 se encogen entonces, ya no recuperan su ancho al crecer la ventana
+    if (m_defaultSizesApplied || !isVisible())
+        return;
+    const int total = m_splitter->width() - m_splitter->handleWidth() * (m_splitter->count() - 1);
+    if (total < 600)
+        return;
+    const int log = m_logPanel->isVisibleTo(this) ? 420 : 0;
+    const int sidebar = qMax(230, total * 19 / 100);
+    const int middle = qMax(320, total * 23 / 100);
+    const int detail = qMax(300, total - sidebar - middle - log);
+    m_splitter->setSizes({sidebar, middle, detail, log});
+    m_defaultSizesApplied = true;
+}
+
 void RepositoryView::appendLog(const QString &text)
 {
     if (text.isEmpty())
@@ -809,6 +826,8 @@ void RepositoryView::reload()
 void RepositoryView::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    if (!m_defaultSizesApplied)
+        QTimer::singleShot(0, this, &RepositoryView::applyDefaultSplitterSizes);
     // Diferido: quien la muestra suele llamar a reload() justo después (cambio de pestaña o de modo)
     if (m_reloadPending)
         QTimer::singleShot(0, this, [this] {

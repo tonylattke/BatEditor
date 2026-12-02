@@ -199,6 +199,9 @@ private:
     QWidget *m_detailPane = nullptr;     // cabecera fija + m_detail
     QWidget *m_detailHeader = nullptr;
     QSplitter *m_splitter = nullptr;
+    // Proporciones por defecto al mostrarse por primera vez con su ancho real
+    void applyDefaultSplitterSizes();
+    bool m_defaultSizesApplied = false;
     QWidget *m_logPanel = nullptr;
     QPlainTextEdit *m_logView = nullptr;
     int m_logOutputStart = 0;            // en m_commandOutput: lo que ya se pasó al log
