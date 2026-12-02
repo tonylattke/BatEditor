@@ -37,6 +37,7 @@ public:
         QString target;     // SHA del commit al que apunta
         QString detail;     // mensaje del stash, etc.
         bool isHead = false;
+        bool hasRemote = true;   // solo ramas locales: existe la rama en algún remoto
     };
     struct Locations {
         QList<RefInfo> branches;

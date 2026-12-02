@@ -673,6 +673,9 @@ GitRepository::Locations GitRepository::locations() const
             info.target = refTargetCommit(ref);
             if (type == GIT_BRANCH_LOCAL) {
                 info.isHead = git_branch_is_head(ref) == 1;
+                git_reference *upRaw = nullptr;
+                info.hasRemote = git_branch_upstream(&upRaw, ref) == 0;
+                ReferencePtr upstream(upRaw);
                 loc.branches << info;
             } else {
                 const int slash = info.name.indexOf(QLatin1Char('/'));
@@ -691,6 +694,14 @@ GitRepository::Locations GitRepository::locations() const
                 loc.remotes.insert(r, {});
         }
         git_strarray_dispose(&remotes);
+    }
+    // Ramas sin upstream configurado: basta con que exista "<remoto>/<rama>"
+    for (RefInfo &b : loc.branches) {
+        for (auto r = loc.remotes.cbegin(); r != loc.remotes.cend() && !b.hasRemote; ++r) {
+            const QString remoteName = r.key() + QLatin1Char('/') + b.name;
+            b.hasRemote = std::any_of(r.value().cbegin(), r.value().cend(),
+                                      [&](const RefInfo &rb) { return rb.name == remoteName; });
+        }
     }
 
     TagCollector tc{m_repo, &loc.tags};

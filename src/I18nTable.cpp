@@ -962,6 +962,8 @@ extern const char *const kSpanishToEnglish[][2] = {
      "Branches"},
     {"Doble clic para cambiar a esta rama",
      "Double-click to switch to this branch"},
+    {"Sin rama en el remoto",
+     "No branch on the remote"},
     {"Remotos",
      "Remotes"},
     {"Doble clic para trabajar en esta rama localmente",

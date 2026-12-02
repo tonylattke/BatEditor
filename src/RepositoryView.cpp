@@ -996,8 +996,13 @@ void RepositoryView::reloadLocations()
             it->setFont(0, f);
             it->setText(0, QStringLiteral("● ") + leafName(b.name));
             it->setForeground(0, Theme::colors().accent);
+        } else if (!b.hasRemote) {
+            it->setForeground(0, Theme::colors().muted);
         }
-        it->setToolTip(0, b.name + QLatin1Char('\n') + tr("Doble clic para cambiar a esta rama"));
+        QString tip = b.name + QLatin1Char('\n');
+        if (!b.hasRemote)
+            tip += tr("Sin rama en el remoto") + QLatin1Char('\n');
+        it->setToolTip(0, tip + tr("Doble clic para cambiar a esta rama"));
     }
 
     int remoteCount = 0;
