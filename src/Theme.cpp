@@ -340,6 +340,14 @@ void apply(QApplication &app)
         QPushButton:pressed, QToolButton:checked { background: %7; }
         QToolButton#previewToggle { background: %2; border: 1px solid %1; border-radius: 4px; padding: 3px 10px; color: %3; }
         QToolButton#previewToggle:hover { border-color: %6; color: %5; }
+        QFrame#previewOptions { background: %2; border: 1px solid %1; border-radius: 4px; }
+        QFrame#previewOptions QComboBox, QFrame#previewOptions QLineEdit { padding: 1px 4px; }
+        QTableView#csvTable { background: %4; color: %5; gridline-color: %1; border: none;
+            selection-background-color: %7; selection-color: %5; }
+        QTableView#csvTable QHeaderView::section { background: %2; color: %3; border: none;
+            border-right: 1px solid %1; border-bottom: 1px solid %1; padding: 3px 6px; }
+        QTableView#csvTable QTableCornerButton::section { background: %2; border: none;
+            border-right: 1px solid %1; border-bottom: 1px solid %1; }
         QPushButton#primary { background: %6; color: #1a1c22; font-weight: bold; border: none; }
         QPushButton#primary:disabled { background: %1; color: %3; }
         QStatusBar { background: %2; color: %3; }

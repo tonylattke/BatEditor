@@ -8,9 +8,14 @@
 struct LanguageDefinition;
 
 class CodeEditor;
+class CsvModel;
 class FindBar;
+class QComboBox;
+class QFrame;
+class QLineEdit;
 class QStackedWidget;
 class QSyntaxHighlighter;
+class QTableView;
 class QTextBrowser;
 class QTimer;
 class QToolButton;
@@ -48,7 +53,7 @@ public:
     void setLanguageOverride(const QString &name);
     QString languageOverride() const { return m_languageOverride; }
 
-    // Vista de solo lectura sobre el archivo: JSON formateado o Markdown renderizado.
+    // Vista de solo lectura sobre el archivo: JSON/XML formateado, Markdown renderizado o CSV en tabla.
     // Se alterna con el botón flotante de la esquina superior derecha; el archivo no cambia.
     bool isPreviewing() const { return m_previewing; }
     void setPreviewing(bool previewing);
@@ -74,11 +79,13 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    enum class PreviewKind { None, Json, Markdown };
+    enum class PreviewKind { None, Json, Markdown, Xml, Csv };
     PreviewKind previewKind() const;
     void updatePreviewButton();
     void positionPreviewButton();
     void refreshPreview();
+    void createCsvView();
+    QString csvSeparator() const;
     void applyLanguage(const QString &firstLine);   // la primera línea sirve para el shebang
     void applyLanguage();
     static QString autoPairsFor(const LanguageDefinition &lang);
@@ -94,8 +101,15 @@ private:
     QString m_languageOverride;
     QStackedWidget *m_pages = nullptr;
     QToolButton *m_previewButton = nullptr;
-    CodeEditor *m_jsonView = nullptr;        // se crean al usarse por primera vez
+    CodeEditor *m_formattedView = nullptr;   // JSON / XML; se crean al usarse por primera vez
+    SyntaxHighlighter *m_formattedHighlighter = nullptr;
     QTextBrowser *m_markdownView = nullptr;
+    QTableView *m_csvView = nullptr;
+    CsvModel *m_csvModel = nullptr;
+    QFrame *m_csvOptions = nullptr;          // selector del separador, junto al botón
+    QComboBox *m_csvSeparator = nullptr;
+    QLineEdit *m_csvCustom = nullptr;
+    QString m_csvLayoutKey;                  // separador + columnas: si cambia, se reajustan los anchos
     QTimer *m_previewTimer = nullptr;        // agrupa los cambios mientras se previsualiza
     bool m_previewing = false;
     FindInFiles::Document m_results;

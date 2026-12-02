@@ -586,6 +586,15 @@ EN = {
     'Ver el Markdown renderizado': 'View the rendered Markdown',
     'línea %1, columna %2': 'line %1, column %2',
     '// JSON no válido (%1): %2\n': '// Invalid JSON (%1): %2\n',
+    'Ver el XML formateado (no modifica el archivo)': 'View the formatted XML (does not modify the file)',
+    '<!-- XML no válido (%1): %2 -->\n': '<!-- Invalid XML (%1): %2 -->\n',
+    'Tabla': 'Table',
+    'Ver el CSV como tabla (no modifica el archivo)': 'View the CSV as a table (does not modify the file)',
+    'Espacio': 'Space',
+    'Coma': 'Comma',
+    'Punto y coma': 'Semicolon',
+    'Personalizado': 'Custom',
+    'Separador': 'Separator',
     'Este repositorio tiene %1 submódulo(s).\n\n'
     '• Cambiar también los submódulos: los que tienen una rama «%2» cambian a ella (%3); el resto se queda como está.\n\n'
     '• Solo el proyecto: los submódulos se ponen en el commit que registra «%2» (git submodule update).':

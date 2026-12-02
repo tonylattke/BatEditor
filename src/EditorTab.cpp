@@ -7,6 +7,8 @@
 #include "SyntaxHighlighter.h"
 #include "Theme.h"
 
+#include <QAbstractTableModel>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -14,10 +16,14 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QHBoxLayout>
+#include <QHeaderView>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QScrollBar>
 #include <QMouseEvent>
 #include <QStackedWidget>
+#include <QTableView>
 #include <QTextBlock>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -30,6 +36,8 @@
 #include <QStringDecoder>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 
 EditorTab::EditorTab(Kind kind, QWidget *parent)
     : QWidget(parent)
@@ -77,7 +85,7 @@ EditorTab::EditorTab(Kind kind, QWidget *parent)
 }
 
 // ---------------------------------------------------------------------------
-// Vista previa: JSON formateado / Markdown renderizado
+// Vista previa: JSON / XML formateado, Markdown renderizado
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -179,7 +187,186 @@ QString lineAndColumn(const QString &text, int offset)
     return QCoreApplication::translate("EditorTab", "línea %1, columna %2").arg(line).arg(column);
 }
 
+// Quita los extremos del texto solo cuando son sangría (contienen un salto de línea):
+// en contenido mixto, "Hola <b>mundo</b>" necesita conservar el espacio.
+QString trimLayoutWhitespace(const QString &s)
+{
+    int begin = 0;
+    while (begin < s.size() && s.at(begin).isSpace())
+        ++begin;
+    int end = int(s.size());
+    while (end > begin && s.at(end - 1).isSpace())
+        --end;
+    if (!QStringView(s).left(begin).contains(QLatin1Char('\n')))
+        begin = 0;
+    if (!QStringView(s).mid(end).contains(QLatin1Char('\n')))
+        end = int(s.size());
+    return s.mid(begin, end - begin);
+}
+
+// Formatea XML conservando el orden de los atributos, los prefijos y las declaraciones xmlns,
+// los comentarios y el CDATA. Si el XML no es válido devuelve una cadena vacía y rellena
+// `errorWhere` ("línea 3, columna 5") y `errorMessage`.
+QString prettyXml(const QString &text, int indentWidth, QString *errorWhere, QString *errorMessage)
+{
+    QXmlStreamReader reader(text);
+    reader.setNamespaceProcessing(false);
+    QString out;
+    QXmlStreamWriter writer(&out);
+    writer.setAutoFormatting(true);
+    writer.setAutoFormattingIndent(indentWidth);
+    while (!reader.atEnd()) {
+        switch (reader.readNext()) {
+        case QXmlStreamReader::StartDocument:
+            // Se copia tal cual: al escribir en un QString, QXmlStreamWriter omitiría el encoding
+            if (!reader.documentVersion().isEmpty()) {
+                const qsizetype end = text.indexOf(QLatin1String("?>"));
+                out += QStringView(text).left(end + 2).trimmed();
+            }
+            break;
+        case QXmlStreamReader::StartElement:
+            writer.writeStartElement(reader.qualifiedName().toString());
+            for (const QXmlStreamAttribute &attribute : reader.attributes())
+                writer.writeAttribute(attribute.qualifiedName().toString(), attribute.value().toString());
+            break;
+        case QXmlStreamReader::EndElement:
+            writer.writeEndElement();
+            break;
+        case QXmlStreamReader::Characters:
+            if (reader.isCDATA())
+                writer.writeCDATA(reader.text().toString());
+            else if (!reader.isWhitespace())
+                writer.writeCharacters(trimLayoutWhitespace(reader.text().toString()));
+            break;
+        case QXmlStreamReader::Comment:
+            writer.writeComment(reader.text().toString());
+            break;
+        case QXmlStreamReader::ProcessingInstruction:
+            writer.writeProcessingInstruction(reader.processingInstructionTarget().toString(),
+                                              reader.processingInstructionData().toString());
+            break;
+        case QXmlStreamReader::DTD:
+            writer.writeDTD(reader.text().toString());
+            break;
+        case QXmlStreamReader::EntityReference:
+            writer.writeEntityReference(reader.name().toString());
+            break;
+        default:
+            break;
+        }
+    }
+    if (reader.hasError()) {
+        *errorWhere = lineAndColumn(text, int(reader.characterOffset()));
+        *errorMessage = reader.errorString();
+        return QString();
+    }
+    return out.trimmed() + QLatin1Char('\n');
+}
+
+// Filas de un CSV (RFC 4180): los campos entre comillas pueden llevar el separador, saltos de
+// línea y comillas dobladas (""). Con `collapse` varios separadores seguidos cuentan como uno y se
+// ignoran los de los extremos de la línea (columnas alineadas con espacios). Sin separador, cada
+// línea es una sola columna. Las líneas vacías no generan filas.
+QList<QStringList> parseCsv(const QString &text, const QString &separator, bool collapse)
+{
+    QList<QStringList> rows;
+    QStringList row;
+    QString field;
+    bool quoted = false;     // el campo actual empezó con comillas
+    bool inQuotes = false;
+    const QStringView view(text);
+    const int len = int(text.size());
+    const int sepLen = int(separator.size());
+    auto atSeparator = [&](int i) { return sepLen > 0 && view.mid(i).startsWith(separator); };
+    auto endField = [&] {
+        if (!collapse || quoted || !field.isEmpty())
+            row << field;
+        field.clear();
+        quoted = false;
+    };
+    auto endRow = [&] {
+        endField();
+        if (!(row.isEmpty() || (row.size() == 1 && row.first().isEmpty())))
+            rows << row;
+        row.clear();
+    };
+    for (int i = 0; i < len; ++i) {
+        const QChar ch = text.at(i);
+        if (inQuotes) {
+            if (ch != QLatin1Char('"'))
+                field += ch;
+            else if (i + 1 < len && text.at(i + 1) == QLatin1Char('"'))
+                field += text.at(++i);
+            else
+                inQuotes = false;
+        } else if (ch == QLatin1Char('"') && field.isEmpty() && !quoted) {
+            inQuotes = quoted = true;
+        } else if (atSeparator(i)) {
+            endField();
+            i += sepLen - 1;
+        } else if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r')) {
+            if (ch == QLatin1Char('\r') && i + 1 < len && text.at(i + 1) == QLatin1Char('\n'))
+                ++i;
+            endRow();
+        } else {
+            field += ch;
+        }
+    }
+    endRow();
+    return rows;
+}
+
+// Separador más probable de un CSV según su primera línea: ';' o ',' (por defecto ',')
+QString guessCsvSeparator(const QString &firstLine)
+{
+    return firstLine.count(QLatin1Char(';')) > firstLine.count(QLatin1Char(',')) ? QStringLiteral(";")
+                                                                                 : QStringLiteral(",");
+}
+
 } // namespace
+
+// Modelo de solo lectura para la vista previa CSV: la primera fila es el encabezado
+class CsvModel : public QAbstractTableModel
+{
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+
+    void setRows(QList<QStringList> rows)
+    {
+        beginResetModel();
+        m_header = rows.isEmpty() ? QStringList() : rows.takeFirst();
+        m_rows = std::move(rows);
+        m_columns = int(m_header.size());
+        for (const QStringList &row : std::as_const(m_rows))
+            m_columns = qMax(m_columns, int(row.size()));
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : m_columns; }
+
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        if (!index.isValid() || (role != Qt::DisplayRole && role != Qt::ToolTipRole))
+            return {};
+        return m_rows.at(index.row()).value(index.column());
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        if (role != Qt::DisplayRole)
+            return {};
+        if (orientation == Qt::Vertical)
+            return section + 1;
+        const QString name = m_header.value(section);
+        return name.isEmpty() ? QString::number(section + 1) : name;
+    }
+
+private:
+    QStringList m_header;
+    QList<QStringList> m_rows;
+    int m_columns = 0;
+};
 
 EditorTab::PreviewKind EditorTab::previewKind() const
 {
@@ -190,6 +377,16 @@ EditorTab::PreviewKind EditorTab::previewKind() const
         return PreviewKind::Json;
     if (name == QLatin1String("Markdown"))
         return PreviewKind::Markdown;
+    if (name == QLatin1String("HTML / XML")) {
+        static const QStringList xmlSuffixes = QStringLiteral(
+            "xml svg xaml ui qrc xsd xsl xslt plist csproj vcxproj props targets resx").split(QLatin1Char(' '));
+        if (xmlSuffixes.contains(QFileInfo(m_path).suffix().toLower())
+            || m_editor->document()->firstBlock().text().trimmed().startsWith(QLatin1String("<?xml")))
+            return PreviewKind::Xml;
+    }
+    const QString suffix = QFileInfo(m_path).suffix().toLower();
+    if (suffix == QLatin1String("csv") || suffix == QLatin1String("tsv"))
+        return PreviewKind::Csv;
     return PreviewKind::None;
 }
 
@@ -201,14 +398,24 @@ void EditorTab::updatePreviewButton()
     if (kind == PreviewKind::None && m_previewing)
         setPreviewing(false);
     m_previewButton->setVisible(kind != PreviewKind::None);
-    if (kind == PreviewKind::Json) {
+    if (kind == PreviewKind::Json || kind == PreviewKind::Xml) {
         m_previewButton->setText(m_previewing ? tr("Original") : tr("{ } Pretty"));
         m_previewButton->setToolTip(m_previewing ? tr("Volver al archivo tal como está")
-                                                 : tr("Ver el JSON formateado (no modifica el archivo)"));
+                                    : kind == PreviewKind::Json
+                                        ? tr("Ver el JSON formateado (no modifica el archivo)")
+                                        : tr("Ver el XML formateado (no modifica el archivo)"));
     } else if (kind == PreviewKind::Markdown) {
         m_previewButton->setText(m_previewing ? tr("Código") : tr("Vista previa"));
         m_previewButton->setToolTip(m_previewing ? tr("Volver al texto Markdown")
                                                  : tr("Ver el Markdown renderizado"));
+    } else if (kind == PreviewKind::Csv) {
+        m_previewButton->setText(m_previewing ? tr("Original") : tr("Tabla"));
+        m_previewButton->setToolTip(m_previewing ? tr("Volver al archivo tal como está")
+                                                 : tr("Ver el CSV como tabla (no modifica el archivo)"));
+    }
+    if (m_csvOptions) {
+        m_csvOptions->setVisible(m_previewing && kind == PreviewKind::Csv);
+        m_csvOptions->adjustSize();
     }
     m_previewButton->adjustSize();
     positionPreviewButton();
@@ -219,13 +426,87 @@ void EditorTab::positionPreviewButton()
     if (!m_previewButton || m_previewButton->isHidden())
         return;
     QWidget *viewport = m_editor->viewport();
-    if (m_previewing && previewKind() == PreviewKind::Json && m_jsonView)
-        viewport = m_jsonView->viewport();
-    else if (m_previewing && previewKind() == PreviewKind::Markdown && m_markdownView)
+    const PreviewKind kind = previewKind();
+    if (m_previewing && (kind == PreviewKind::Json || kind == PreviewKind::Xml) && m_formattedView)
+        viewport = m_formattedView->viewport();
+    else if (m_previewing && kind == PreviewKind::Markdown && m_markdownView)
         viewport = m_markdownView->viewport();
+    else if (m_previewing && kind == PreviewKind::Csv && m_csvView)
+        viewport = m_csvView->viewport();
     const QPoint topRight = viewport->mapTo(this, viewport->rect().topRight());
     m_previewButton->move(topRight.x() - m_previewButton->width() - 10, topRight.y() + 8);
     m_previewButton->raise();
+    if (m_csvOptions && m_csvOptions->isVisible()) {
+        const QRect button = m_previewButton->geometry();
+        m_csvOptions->move(button.left() - m_csvOptions->width() - 6,
+                           button.center().y() - m_csvOptions->height() / 2);
+        m_csvOptions->raise();
+    }
+}
+
+void EditorTab::createCsvView()
+{
+    m_csvModel = new CsvModel(this);
+    m_csvView = new QTableView(m_pages);
+    m_csvView->setObjectName(QStringLiteral("csvTable"));
+    m_csvView->setModel(m_csvModel);
+    m_csvView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_csvView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_csvView->setFrameShape(QFrame::NoFrame);
+    m_csvView->setWordWrap(false);
+    m_csvView->horizontalHeader()->setHighlightSections(false);
+    m_csvView->verticalHeader()->setHighlightSections(false);
+    m_csvView->verticalHeader()->setDefaultAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_csvView->viewport()->installEventFilter(this);
+    m_pages->addWidget(m_csvView);
+
+    m_csvOptions = new QFrame(this);
+    m_csvOptions->setObjectName(QStringLiteral("previewOptions"));
+    auto *layout = new QHBoxLayout(m_csvOptions);
+    layout->setContentsMargins(4, 2, 4, 2);
+    layout->setSpacing(4);
+    m_csvSeparator = new QComboBox(m_csvOptions);
+    m_csvSeparator->setToolTip(tr("Separador"));
+    m_csvSeparator->addItem(tr("Espacio"), QStringLiteral(" "));
+    m_csvSeparator->addItem(tr("Coma"), QStringLiteral(","));
+    m_csvSeparator->addItem(tr("Punto y coma"), QStringLiteral(";"));
+    m_csvSeparator->addItem(tr("Personalizado"), QString());
+    m_csvCustom = new QLineEdit(m_csvOptions);
+    m_csvCustom->setPlaceholderText(tr("Separador"));
+    m_csvCustom->setToolTip(tr("Separador"));
+    m_csvCustom->setFixedWidth(m_csvCustom->fontMetrics().horizontalAdvance(QLatin1Char('M')) * 6);
+    layout->addWidget(m_csvSeparator);
+    layout->addWidget(m_csvCustom);
+
+    // Valor inicial: tabulador en .tsv; en .csv, el que más aparece en la primera línea
+    if (QFileInfo(m_path).suffix().compare(QLatin1String("tsv"), Qt::CaseInsensitive) == 0) {
+        m_csvSeparator->setCurrentIndex(m_csvSeparator->count() - 1);
+        m_csvCustom->setText(QStringLiteral("\\t"));
+    } else {
+        m_csvSeparator->setCurrentIndex(
+            m_csvSeparator->findData(guessCsvSeparator(m_editor->document()->firstBlock().text())));
+    }
+    m_csvCustom->setVisible(m_csvSeparator->currentData().toString().isEmpty());
+
+    connect(m_csvSeparator, &QComboBox::currentIndexChanged, this, [this] {
+        const bool custom = m_csvSeparator->currentData().toString().isEmpty();
+        m_csvCustom->setVisible(custom);
+        m_csvOptions->adjustSize();
+        positionPreviewButton();
+        refreshPreview();
+        if (custom)
+            m_csvCustom->setFocus();
+    });
+    connect(m_csvCustom, &QLineEdit::textChanged, this, &EditorTab::refreshPreview);
+}
+
+QString EditorTab::csvSeparator() const
+{
+    const QString separator = m_csvSeparator->currentData().toString();
+    if (!separator.isEmpty())
+        return separator;
+    QString custom = m_csvCustom->text();
+    return custom.replace(QLatin1String("\\t"), QLatin1String("\t"));
 }
 
 void EditorTab::setPreviewing(bool previewing)
@@ -234,14 +515,14 @@ void EditorTab::setPreviewing(bool previewing)
     if (kind == PreviewKind::None)
         previewing = false;
     m_previewing = previewing;
-    if (previewing && kind == PreviewKind::Json && !m_jsonView) {
-        m_jsonView = new CodeEditor(m_pages);
-        m_jsonView->setReadOnly(true);
-        m_jsonView->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-        auto *highlighter = new SyntaxHighlighter(m_jsonView->document());
-        highlighter->setLanguage(Languages::byName(QStringLiteral("JSON")));
-        m_jsonView->viewport()->installEventFilter(this);
-        m_pages->addWidget(m_jsonView);
+    const bool formatted = kind == PreviewKind::Json || kind == PreviewKind::Xml;
+    if (previewing && formatted && !m_formattedView) {
+        m_formattedView = new CodeEditor(m_pages);
+        m_formattedView->setReadOnly(true);
+        m_formattedView->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        m_formattedHighlighter = new SyntaxHighlighter(m_formattedView->document());
+        m_formattedView->viewport()->installEventFilter(this);
+        m_pages->addWidget(m_formattedView);
     } else if (previewing && kind == PreviewKind::Markdown && !m_markdownView) {
         m_markdownView = new QTextBrowser(m_pages);
         m_markdownView->setOpenLinks(false);
@@ -256,10 +537,17 @@ void EditorTab::setPreviewing(bool previewing)
         });
         m_markdownView->viewport()->installEventFilter(this);
         m_pages->addWidget(m_markdownView);
+    } else if (previewing && kind == PreviewKind::Csv && !m_csvView) {
+        createCsvView();
     }
     if (previewing) {
+        if (formatted)
+            m_formattedHighlighter->setLanguage(
+                Languages::byName(kind == PreviewKind::Json ? QStringLiteral("JSON") : QStringLiteral("HTML / XML")));
         refreshPreview();
-        QWidget *view = kind == PreviewKind::Json ? static_cast<QWidget *>(m_jsonView) : m_markdownView;
+        QWidget *view = formatted                     ? static_cast<QWidget *>(m_formattedView)
+                        : kind == PreviewKind::Csv ? static_cast<QWidget *>(m_csvView)
+                                                   : m_markdownView;
         m_pages->setCurrentWidget(view);
         view->setFocus();
     } else {
@@ -275,8 +563,9 @@ void EditorTab::refreshPreview()
     if (!m_previewing)
         return;
     const QString text = m_editor->toPlainText();
-    if (previewKind() == PreviewKind::Json && m_jsonView) {
-        m_jsonView->setFont(m_editor->font());
+    const PreviewKind kind = previewKind();
+    if (kind == PreviewKind::Json && m_formattedView) {
+        m_formattedView->setFont(m_editor->font());
         QString shown = prettyJson(text, m_editor->indentWidth());
         QJsonParseError error;
         QJsonDocument::fromJson(text.toUtf8(), &error);
@@ -285,10 +574,38 @@ void EditorTab::refreshPreview()
             const int offset = int(QString::fromUtf8(text.toUtf8().left(error.offset)).size());
             shown.prepend(tr("// JSON no válido (%1): %2\n").arg(lineAndColumn(text, offset), error.errorString()));
         }
-        const int scroll = m_jsonView->verticalScrollBar()->value();
-        m_jsonView->setPlainText(shown);
-        m_jsonView->verticalScrollBar()->setValue(scroll);
-    } else if (previewKind() == PreviewKind::Markdown && m_markdownView) {
+        const int scroll = m_formattedView->verticalScrollBar()->value();
+        m_formattedView->setPlainText(shown);
+        m_formattedView->verticalScrollBar()->setValue(scroll);
+    } else if (kind == PreviewKind::Xml && m_formattedView) {
+        m_formattedView->setFont(m_editor->font());
+        QString where, message;
+        QString shown = text.trimmed().isEmpty() ? QString()
+                                                 : prettyXml(text, m_editor->indentWidth(), &where, &message);
+        if (!message.isEmpty())
+            shown = tr("<!-- XML no válido (%1): %2 -->\n").arg(where, message) + text;
+        const int scroll = m_formattedView->verticalScrollBar()->value();
+        m_formattedView->setPlainText(shown);
+        m_formattedView->verticalScrollBar()->setValue(scroll);
+    } else if (kind == PreviewKind::Csv && m_csvView) {
+        const QString separator = csvSeparator();
+        const int vScroll = m_csvView->verticalScrollBar()->value();
+        const int hScroll = m_csvView->horizontalScrollBar()->value();
+        m_csvView->setFont(m_editor->font());
+        m_csvModel->setRows(parseCsv(text, separator, separator == QLatin1String(" ")));
+        // Los anchos se recalculan solo si cambia la forma de la tabla, para no deshacer los
+        // ajustes manuales mientras se edita
+        const QString layoutKey = separator + QLatin1Char('|') + QString::number(m_csvModel->columnCount());
+        if (layoutKey != m_csvLayoutKey) {
+            m_csvLayoutKey = layoutKey;
+            m_csvView->resizeColumnsToContents();
+            for (int column = 0; column < m_csvModel->columnCount(); ++column)
+                if (m_csvView->columnWidth(column) > 400)
+                    m_csvView->setColumnWidth(column, 400);
+        }
+        m_csvView->verticalScrollBar()->setValue(vScroll);
+        m_csvView->horizontalScrollBar()->setValue(hScroll);
+    } else if (kind == PreviewKind::Markdown && m_markdownView) {
         const Theme::Colors &c = Theme::colors();
         const int scroll = m_markdownView->verticalScrollBar()->value();
         m_markdownView->setSearchPaths({QFileInfo(m_path).absolutePath()});
