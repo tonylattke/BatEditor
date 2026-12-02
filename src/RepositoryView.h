@@ -155,6 +155,14 @@ private:
     // Calcula en segundo plano la rama y los cambios de cada submódulo y worktree
     void refreshLocationStates();
     void applyLocationState(QTreeWidgetItem *item, const GitRepository::WorkState &state);
+    // Ojo de Ubicaciones: oculta ramas, remotos y etiquetas (y los commits que solo ellos alcanzan)
+    QStringList visibilityKeys(const QTreeWidgetItem *item) const;   // la del elemento y sus descendientes
+    bool isItemHidden(const QTreeWidgetItem *item) const;
+    void updateHiddenRoles();
+    void toggleRefVisibility(QTreeWidgetItem *item);
+    QString hiddenRefsSettingsKey() const;
+    void loadHiddenRefs();
+    void saveHiddenRefs() const;
     void reloadCommits();
     void showSelection();
     void showWorkingDirectory();
@@ -226,6 +234,7 @@ private:
     // Descarta resultados de recargas anteriores; los hilos de fondo también lo leen
     std::shared_ptr<std::atomic<int>> m_locationStateGeneration = std::make_shared<std::atomic<int>>(0);
     QHash<QString, GitRepository::WorkState> m_locationStates;   // ruta absoluta -> último estado
+    QSet<QString> m_hiddenRefs;   // claves de GitRepository::log() ocultas; se guardan por repositorio
 
     // Operaciones remotas
     QProcess *m_process = nullptr;

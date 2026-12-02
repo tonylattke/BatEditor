@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -51,6 +52,7 @@
 #include <QTime>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -95,6 +97,9 @@ enum Roles {
     ChangesRole,  // Ubicaciones: archivos con cambios (-1 = aún sin calcular)
     BadgeMutedRole, // Ubicaciones: la etiqueta es un aviso ("sin inicializar"), no una rama
     BaseTipRole,  // Ubicaciones: tooltip sin el estado calculado en segundo plano
+    VisKeyRole,   // Ubicaciones: "heads:…", "remotes:…" o "tags:…" para ocultar la referencia
+    HasEyeRole,   // Ubicaciones: la fila muestra el ojo de mostrar/ocultar
+    HiddenRole,   // Ubicaciones: la referencia (o todo lo que contiene) está oculta
 };
 
 enum RefKind { RefNone, RefBranch, RefRemoteBranch, RefTag, RefStash, RefSubmodule, RefFolder, RefWorktree,
@@ -275,8 +280,39 @@ private:
     }
 };
 
+// Zona del ojo de mostrar/ocultar dentro de una fila de Ubicaciones (pintado y clics)
+QRect eyeRect(const QRect &row)
+{
+    constexpr int kWidth = 18;
+    return QRect(row.right() - kWidth - 4, row.top(), kWidth, row.height());
+}
+
+void paintEye(QPainter *p, const QRect &r, bool hidden, const QColor &color)
+{
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    const QPointF c = QRectF(r).center();
+    constexpr qreal kHalfWidth = 6.5;
+    QPainterPath outline;
+    outline.moveTo(c.x() - kHalfWidth, c.y());
+    outline.quadTo(c.x(), c.y() - 7, c.x() + kHalfWidth, c.y());
+    outline.quadTo(c.x(), c.y() + 7, c.x() - kHalfWidth, c.y());
+    p->setPen(QPen(color, 1.2));
+    p->setBrush(Qt::NoBrush);
+    p->drawPath(outline);
+    p->setPen(Qt::NoPen);
+    p->setBrush(color);
+    p->drawEllipse(c, 1.9, 1.9);
+    if (hidden) {
+        p->setPen(QPen(color, 1.4));
+        p->drawLine(QPointF(c.x() - kHalfWidth + 1, c.y() + 5), QPointF(c.x() + kHalfWidth - 1, c.y() - 5));
+    }
+    p->restore();
+}
+
 // ---------------------------------------------------------------------------
 // Delegado de Ubicaciones: rama y número de cambios a la derecha (submódulos, worktrees)
+// y ojo de mostrar/ocultar en ramas, remotos y etiquetas
 // ---------------------------------------------------------------------------
 class LocationDelegate : public QStyledItemDelegate
 {
@@ -285,6 +321,10 @@ public:
 
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
+        if (index.data(HasEyeRole).toBool()) {
+            paintWithEye(p, option, index);
+            return;
+        }
         const QString badge = index.data(BadgeRole).toString();
         const int changes = index.data(ChangesRole).toInt();
         if (badge.isEmpty() && changes <= 0) {
@@ -353,6 +393,28 @@ public:
             drawBadge(branch, branchW, muted ? c.panel : c.border.lighter(130), muted ? c.muted : c.foreground);
         }
         p->restore();
+    }
+
+private:
+    void paintWithEye(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
+    {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget ? widget->style() : QApplication::style();
+        const Theme::Colors &c = Theme::colors();
+        const bool hidden = index.data(HiddenRole).toBool();
+        const QRect eye = eyeRect(opt.rect);
+        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, widget);
+        opt.text = QFontMetrics(opt.font).elidedText(opt.text, Qt::ElideRight,
+                                                     std::max(0, eye.left() - 4 - textRect.left()));
+        if (hidden) {
+            opt.palette.setColor(QPalette::Text, c.muted);
+            opt.palette.setColor(QPalette::HighlightedText, c.muted);
+        }
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, p, widget);
+        const bool hover = opt.state & QStyle::State_MouseOver;
+        paintEye(p, eye, hidden, hover && !hidden ? c.foreground : c.muted);
     }
 };
 
@@ -520,6 +582,8 @@ void RepositoryView::buildUi()
     m_locations->setIndentation(12);
     m_locations->setUniformRowHeights(true);
     m_locations->setItemDelegate(new LocationDelegate(m_locations));
+    m_locations->setMouseTracking(true);
+    m_locations->viewport()->installEventFilter(this);
     m_locations->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_locations, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem *item, int) { onLocationClicked(item); });
@@ -682,6 +746,7 @@ bool RepositoryView::open(const QString &path, QString *error)
             *error = m_repo.lastError();
         return false;
     }
+    loadHiddenRefs();
     watchRepository();
     reload();
     return true;
@@ -867,7 +932,14 @@ void RepositoryView::reloadLocations()
         g->setFont(0, f);
         g->setForeground(0, Theme::colors().muted);
         g->setExpanded(first ? id == QLatin1String("branches") : expanded.contains(id));
+        if (count > 0 && (id == QLatin1String("branches") || id == QLatin1String("remotes")
+                          || id == QLatin1String("tags")))
+            g->setData(0, HasEyeRole, true);
         return g;
+    };
+    auto withEye = [](QTreeWidgetItem *it, const QString &key) {
+        it->setData(0, VisKeyRole, key);
+        it->setData(0, HasEyeRole, true);
     };
     auto child = [](QTreeWidgetItem *parent, const QString &text, const QString &target, RefKind kind) {
         auto *it = new QTreeWidgetItem(parent, {text});
@@ -901,6 +973,7 @@ void RepositoryView::reloadLocations()
             if (!folder) {
                 folder = child(parent, part, QString(), RefFolder);
                 folder->setData(0, IdRole, id);
+                folder->setData(0, HasEyeRole, true);
                 folder->setExpanded(knownFolders.contains(id) ? expanded.contains(id) : false);
             }
             if (containsHead && !knownFolders.contains(id))
@@ -916,6 +989,7 @@ void RepositoryView::reloadLocations()
         QTreeWidgetItem *parent = placeInFolders(branches, QStringLiteral("branches"), b.name, b.isHead);
         QTreeWidgetItem *it = child(parent, leafName(b.name), b.target, RefBranch);
         it->setData(0, IdRole, b.name);
+        withEye(it, QStringLiteral("heads:") + b.name);
         if (b.isHead) {
             QFont f = it->font(0);
             f.setBold(true);
@@ -933,19 +1007,22 @@ void RepositoryView::reloadLocations()
     for (auto it = loc.remotes.cbegin(); it != loc.remotes.cend(); ++it) {
         QTreeWidgetItem *r = child(remotes, it.key(), QString(), RefOther);
         r->setExpanded(true);
+        if (!it.value().isEmpty())
+            r->setData(0, HasEyeRole, true);
         for (const auto &b : sortedRefs(it.value())) {
             const QString relative = b.name.mid(it.key().size() + 1);
             QTreeWidgetItem *parent = placeInFolders(r, QStringLiteral("remote:") + it.key(), relative, false);
             QTreeWidgetItem *rb = child(parent, leafName(relative), b.target, RefRemoteBranch);
             rb->setData(0, IdRole, b.name);
             rb->setData(0, RemoteRole, it.key());
+            withEye(rb, QStringLiteral("remotes:") + b.name);
             rb->setToolTip(0, b.name + QLatin1Char('\n') + tr("Doble clic para trabajar en esta rama localmente"));
         }
     }
 
     QTreeWidgetItem *tags = group(QStringLiteral("tags"), tr("Etiquetas"), loc.tags.size());
     for (const auto &t : loc.tags)
-        child(tags, t.name, t.target, RefTag);
+        withEye(child(tags, t.name, t.target, RefTag), QStringLiteral("tags:") + t.name);
 
     QTreeWidgetItem *stashes = group(QStringLiteral("stashes"), tr("Stashes"), loc.stashes.size());
     for (const auto &s : loc.stashes) {
@@ -996,7 +1073,88 @@ void RepositoryView::reloadLocations()
         if (!w.valid || w.prunable)
             it->setData(0, ChangesRole, QVariant());
     }
+
+    // Olvida las referencias ocultas que ya no existen (ramas borradas, etiquetas quitadas…)
+    QSet<QString> existing;
+    for (QTreeWidgetItemIterator it(m_locations); *it; ++it) {
+        const QString key = (*it)->data(0, VisKeyRole).toString();
+        if (!key.isEmpty())
+            existing.insert(key);
+    }
+    const qsizetype hiddenBefore = m_hiddenRefs.size();
+    m_hiddenRefs.intersect(existing);
+    if (m_hiddenRefs.size() != hiddenBefore)
+        saveHiddenRefs();
+    updateHiddenRoles();
     refreshLocationStates();
+}
+
+QStringList RepositoryView::visibilityKeys(const QTreeWidgetItem *item) const
+{
+    QStringList keys;
+    const QString key = item->data(0, VisKeyRole).toString();
+    if (!key.isEmpty())
+        keys << key;
+    for (int i = 0; i < item->childCount(); ++i)
+        keys << visibilityKeys(item->child(i));
+    return keys;
+}
+
+bool RepositoryView::isItemHidden(const QTreeWidgetItem *item) const
+{
+    const QStringList keys = visibilityKeys(item);
+    return !keys.isEmpty() && std::all_of(keys.cbegin(), keys.cend(),
+                                          [this](const QString &k) { return m_hiddenRefs.contains(k); });
+}
+
+void RepositoryView::updateHiddenRoles()
+{
+    for (QTreeWidgetItemIterator it(m_locations); *it; ++it)
+        if ((*it)->data(0, HasEyeRole).toBool())
+            (*it)->setData(0, HiddenRole, isItemHidden(*it));
+}
+
+void RepositoryView::toggleRefVisibility(QTreeWidgetItem *item)
+{
+    const QStringList keys = visibilityKeys(item);
+    if (keys.isEmpty())
+        return;
+    if (isItemHidden(item)) {
+        for (const QString &k : keys)
+            m_hiddenRefs.remove(k);
+    } else {
+        for (const QString &k : keys)
+            m_hiddenRefs.insert(k);
+    }
+    saveHiddenRefs();
+    updateHiddenRoles();
+    m_locations->viewport()->update();
+    reloadCommits();
+}
+
+QString RepositoryView::hiddenRefsSettingsKey() const
+{
+    const QByteArray path = QDir::cleanPath(m_repo.workdir()).toUtf8();
+    return QStringLiteral("git/hiddenRefs/")
+           + QString::fromLatin1(QCryptographicHash::hash(path, QCryptographicHash::Md5).toHex());
+}
+
+void RepositoryView::loadHiddenRefs()
+{
+    const QStringList keys = QSettings().value(hiddenRefsSettingsKey()).toStringList();
+    m_hiddenRefs = QSet<QString>(keys.cbegin(), keys.cend());
+}
+
+void RepositoryView::saveHiddenRefs() const
+{
+    QSettings settings;
+    if (m_hiddenRefs.isEmpty()) {
+        settings.remove(hiddenRefsSettingsKey());
+        return;
+    }
+    QStringList keys(m_hiddenRefs.cbegin(), m_hiddenRefs.cend());
+    keys.sort();
+    settings.setValue(hiddenRefsSettingsKey(), keys);
 }
 
 void RepositoryView::refreshLocationStates()
@@ -1090,10 +1248,19 @@ void RepositoryView::reloadCommits()
     working->setData(AuthorRole, parts.isEmpty() ? tr("Directorio de trabajo limpio") : tr("Confirmar cambios"));
 
     // Historial (todas las ramas)
-    const QHash<QString, QStringList> labels = m_repo.refLabels();
+    QHash<QString, QStringList> labels = m_repo.refLabels();
+    if (!m_hiddenRefs.isEmpty()) {
+        QSet<QString> hiddenLabels;
+        for (const QString &key : std::as_const(m_hiddenRefs)) {
+            const QString name = key.section(QLatin1Char(':'), 1);
+            hiddenLabels.insert(key.startsWith(QLatin1String("tags:")) ? QStringLiteral("tag:") + name : name);
+        }
+        for (QStringList &l : labels)
+            l.removeIf([&](const QString &label) { return hiddenLabels.contains(label); });
+    }
     const QString head = m_repo.headCommitId();
     QListWidgetItem *toSelect = wasWorking ? working : nullptr;
-    const QList<GitRepository::CommitInfo> history = m_repo.log(kMaxCommits, true);
+    const QList<GitRepository::CommitInfo> history = m_repo.log(kMaxCommits, true, m_hiddenRefs);
 
     // Grafo: los cambios actuales son una fila más cuyo padre es HEAD (línea discontinua)
     QList<CommitGraph::Input> graphInput;
@@ -2069,6 +2236,30 @@ void RepositoryView::report(bool ok, const QString &action)
 
 bool RepositoryView::eventFilter(QObject *watched, QEvent *event)
 {
+    // Ojo de mostrar/ocultar en Ubicaciones: se consume el clic entero para que no salte al
+    // commit, no cambie de rama ni pliegue la fila
+    if (m_locations && watched == m_locations->viewport()) {
+        const QEvent::Type type = event->type();
+        if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
+            || type == QEvent::MouseButtonDblClick || type == QEvent::ToolTip) {
+            const QPoint pos = type == QEvent::ToolTip ? static_cast<QHelpEvent *>(event)->pos()
+                                                       : static_cast<QMouseEvent *>(event)->position().toPoint();
+            QTreeWidgetItem *item = m_locations->itemAt(pos);
+            if (item && item->data(0, HasEyeRole).toBool()
+                && eyeRect(m_locations->visualItemRect(item)).contains(pos)) {
+                if (type == QEvent::ToolTip) {
+                    QToolTip::showText(static_cast<QHelpEvent *>(event)->globalPos(),
+                                       item->data(0, HiddenRole).toBool() ? tr("Mostrar rama y sus commits")
+                                                                          : tr("Ocultar rama y sus commits"),
+                                       m_locations->viewport());
+                } else if (type == QEvent::MouseButtonPress
+                           && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+                    toggleRefVisibility(item);
+                }
+                return true;
+            }
+        }
+    }
     // Ctrl+Enter en el mensaje confirma el commit
     if (event->type() == QEvent::KeyPress && watched->property("batcodeCommitBox").toBool()) {
         auto *ke = static_cast<QKeyEvent *>(event);

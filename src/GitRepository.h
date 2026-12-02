@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -120,7 +121,8 @@ public:
     Status status() const;
     QString diff(const QString &path, bool staged) const;
     QString commitDiff(const QString &commitId) const;
-    QList<CommitInfo> log(int maxCount = 100, bool allRefs = false) const;
+    // hiddenRefs: claves "heads:<rama>", "remotes:<remoto/rama>", "tags:<etiqueta>" que no se recorren
+    QList<CommitInfo> log(int maxCount = 100, bool allRefs = false, const QSet<QString> &hiddenRefs = {}) const;
     Locations locations() const;
     QHash<QString, QStringList> refLabels() const;  // commit → ramas y "tag:<nombre>"
     CommitDetails commitDetails(const QString &commitId) const;

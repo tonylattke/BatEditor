@@ -425,7 +425,7 @@ QString GitRepository::commitDiff(const QString &commitId) const
     return header + QLatin1Char('\n') + diffToText(diff.get());
 }
 
-QList<GitRepository::CommitInfo> GitRepository::log(int maxCount, bool allRefs) const
+QList<GitRepository::CommitInfo> GitRepository::log(int maxCount, bool allRefs, const QSet<QString> &hiddenRefs) const
 {
     QList<CommitInfo> result;
     if (!m_repo)
@@ -437,10 +437,29 @@ QList<GitRepository::CommitInfo> GitRepository::log(int maxCount, bool allRefs) 
     git_revwalk_sorting(walk.get(), GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
     const bool hasHead = git_revwalk_push_head(walk.get()) == 0;
     bool any = hasHead;
-    if (allRefs) {
+    if (allRefs && hiddenRefs.isEmpty()) {
         for (const char *glob : {"refs/heads/*", "refs/remotes/*", "refs/tags/*"})
             if (git_revwalk_push_glob(walk.get(), glob) == 0)
                 any = true;
+    } else if (allRefs) {
+        // Una a una: git_revwalk_hide quitaría también los antecesores compartidos con ramas visibles
+        const std::pair<const char *, const char *> spaces[] = {
+            {"refs/heads/*", "heads:"}, {"refs/remotes/*", "remotes:"}, {"refs/tags/*", "tags:"}};
+        for (const auto &[glob, prefix] : spaces) {
+            git_reference_iterator *it = nullptr;
+            if (git_reference_iterator_glob_new(&it, m_repo, glob) != 0)
+                continue;
+            git_reference *ref = nullptr;
+            while (git_reference_next(&ref, it) == 0) {
+                ReferencePtr holder(ref);
+                if (git_reference_type(ref) == GIT_REFERENCE_SYMBOLIC)
+                    continue; // p. ej. origin/HEAD
+                const QString key = QLatin1String(prefix) + QString::fromUtf8(git_reference_shorthand(ref));
+                if (!hiddenRefs.contains(key) && git_revwalk_push_ref(walk.get(), git_reference_name(ref)) == 0)
+                    any = true;
+            }
+            git_reference_iterator_free(it);
+        }
     }
     if (!any)
         return result; // sin commits todavía
