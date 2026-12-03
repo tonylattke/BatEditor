@@ -62,6 +62,7 @@ public Q_SLOTS:
     void showMergePalette();
     void showCommandPalette();
     void createBranch();       // pide un nombre, crea la rama en HEAD y cambia a ella
+    void changeRemoteUrl();    // git remote set-url origin y --push origin con la misma URL
 
 Q_SIGNALS:
     void openFileRequested(const QString &absolutePath);
@@ -125,6 +126,7 @@ private:
     void showSwitchPalette();
     void finishCommand(bool ok);
     void pushSetUpstream(const QString &branch);   // git push --set-upstream <origin> <rama>
+    void runGitChain(QList<QStringList> commands);
     // Qué hacer con los submódulos después de cambiar de rama
     enum class SubmoduleSwitch {
         None,            // no tocarlos (sin submódulos, o rama nueva desde la actual)

@@ -2828,6 +2828,23 @@ QString errorLine(const QString &output)
     return lastLine(output);
 }
 
+QString remoteUrl(const QString &workdir, const QString &remote, bool pushOnly)
+{
+    const QString program = gitExecutable();
+    if (program.isEmpty())
+        return QString();
+    QStringList args{QStringLiteral("remote"), QStringLiteral("get-url")};
+    if (pushOnly)
+        args << QStringLiteral("--push");
+    args << remote;
+    QProcess git;
+    git.setWorkingDirectory(workdir);
+    git.start(program, args);
+    if (!git.waitForFinished(5000) || git.exitStatus() != QProcess::NormalExit || git.exitCode() != 0)
+        return QString();
+    return QString::fromUtf8(git.readAllStandardOutput()).trimmed();
+}
+
 } // namespace
 
 QWidget *RepositoryView::buildRemoteButtons(QWidget *parent)
@@ -3443,9 +3460,59 @@ void RepositoryView::createBranch()
                             name, *mode);
 }
 
+void RepositoryView::changeRemoteUrl()
+{
+    const QString remote = QStringLiteral("origin");
+    if (isBusy()) {
+        QMessageBox::information(this, tr("Git"), tr("Espera a que termine «%1».").arg(m_runningTitle));
+        return;
+    }
+    if (!m_repo.remoteNames().contains(remote)) {
+        QMessageBox::information(this, tr("Cambiar URL de origin"),
+                                 tr("Este repositorio no tiene un remoto llamado «origin»."));
+        return;
+    }
+    const QString fetchUrl = remoteUrl(m_repo.workdir(), remote, false);
+    const QString pushUrl = remoteUrl(m_repo.workdir(), remote, true);
+    bool ok = false;
+    const QString url = QInputDialog::getText(this, tr("Cambiar URL de origin"),
+                                              tr("Nueva URL de «origin» (fetch y push):"), QLineEdit::Normal, fetchUrl,
+                                              &ok)
+                            .trimmed();
+    if (!ok || url.isEmpty() || (url == fetchUrl && url == pushUrl))
+        return;
+
+    runGitChain({
+        {QStringLiteral("remote"), QStringLiteral("set-url"), remote, url},
+        {QStringLiteral("remote"), QStringLiteral("set-url"), QStringLiteral("--push"), remote, url},
+        {QStringLiteral("remote"), QStringLiteral("-v")},
+    });
+}
+
+// Cada comando empieza cuando el anterior termina bien; si uno falla, los siguientes no se ejecutan
+void RepositoryView::runGitChain(QList<QStringList> commands)
+{
+    if (commands.isEmpty())
+        return;
+    const QStringList args = commands.takeFirst();
+    QMetaObject::Connection next;
+    if (!commands.isEmpty()) {
+        next = connect(this, &RepositoryView::commandFinished, this,
+                       [this, commands](bool ok, const QString &) {
+                           if (ok)
+                               QTimer::singleShot(0, this, [this, commands] { runGitChain(commands); });
+                       },
+                       Qt::SingleShotConnection);
+    }
+    runGit(args);
+    if (!isBusy())
+        disconnect(next);
+}
+
 void RepositoryView::showCommandPalette()
 {
     const bool hasRemotes = !m_repo.remoteNames().isEmpty();
+    const bool hasOrigin = m_repo.remoteNames().contains(QLatin1String("origin"));
     const bool tracking = !m_repo.upstreamName().isEmpty();
     const bool detached = m_repo.isHeadDetached();
     auto run = [this](const QStringList &args) {
@@ -3459,6 +3526,8 @@ void RepositoryView::showCommandPalette()
         {QStringLiteral("fetch"), tr("Descarga los cambios del remoto (Ctrl+Alt+F)"), [this] { fetch(); }, hasRemotes},
         {QStringLiteral("fetch --all --prune"), tr("Descarga de todos los remotos y borra las ramas remotas eliminadas"),
          run({QStringLiteral("fetch"), QStringLiteral("--progress"), QStringLiteral("--all"), QStringLiteral("--prune")}), hasRemotes},
+        {QStringLiteral("remote set-url origin"), tr("Cambia la URL de fetch y de push de «origin» y muestra git remote -v"),
+         [this] { changeRemoteUrl(); }, hasOrigin},
         {tr("Merge…"), tr("Fusionar otra rama en la actual (Ctrl+Alt+M)"), [this] { showMergePalette(); }, !detached},
         {tr("Cambiar de rama…"), tr("git switch a otra rama local"), [this] { showSwitchPalette(); }, true},
         {tr("Crear rama…"), tr("git switch -c: nueva rama desde la actual"), [this] { createBranch(); }, true},

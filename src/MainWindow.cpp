@@ -1025,6 +1025,7 @@ void MainWindow::createMenus()
     addMenuAction(git, tr("Fetch"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_F), this, onRepo(&RepositoryView::fetch));
     addMenuAction(git, tr("Merge…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_M), this,
                   onRepo(&RepositoryView::showMergePalette));
+    git->addAction(tr("Cambiar URL de origin…"), this, onRepo(&RepositoryView::changeRemoteUrl));
     git->addSeparator();
     // Sin cambiar de modo: en el editor se usa el repositorio de la carpeta abierta
     addMenuAction(git, tr("Crear rama y cambiar a ella…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_B), this, [this] {
