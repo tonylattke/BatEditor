@@ -339,6 +339,11 @@ antes de enviar, y luego se ven en el mensaje. Las imágenes se envían a Claude
 grandes se reducen a 1568 px); los archivos de texto pequeños (hasta 256 KB) van con su contenido, y
 el resto por su ruta para que Claude los lea si los necesita.
 
+**Modo automático** (casilla **Auto** de la caja de entrada): todo lo que pediría tu permiso
+(ejecutar comandos, usar la web, servidores MCP, archivos fuera del proyecto…) se concede al
+momento sin mostrar la tarjeta, y el agente puede hacer cualquier cambio. Se recuerda entre
+sesiones. El plan del modo Plan y las preguntas que te hace Claude se siguen mostrando.
+
 **Contexto automático** (botón ◎, activo por defecto): cada mensaje lleva la ruta del archivo
 activo, la línea del cursor y la **selección con sus líneas**, como en Cursor. Encima de la caja se
 ve qué se enviará (📎 `MainWindow.cpp:120-140`).

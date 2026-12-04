@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -562,6 +563,21 @@ void ChatView::buildUi()
     m_fileButton->setToolTip(tr("Adjuntar archivos o imágenes (también puedes pegar una imagen con Ctrl+V o arrastrar archivos)"));
     connect(m_fileButton, &QToolButton::clicked, this, &ChatView::chooseAttachments);
 
+    // Modo automático: lo que necesitaría tu permiso (comandos, web, MCP…) se permite solo
+    m_autoApprove = QSettings().value(QStringLiteral("chat/autoApprove"), false).toBool();
+    m_autoCheck = new QCheckBox(tr("Auto"), composer);
+    m_autoCheck->setObjectName(QStringLiteral("chatAuto"));
+    m_autoCheck->setCursor(Qt::PointingHandCursor);
+    m_autoCheck->setChecked(m_autoApprove);
+    m_autoCheck->setToolTip(tr("Modo automático: todo lo que necesite tu permiso (ejecutar comandos, usar la web, "
+                               "servidores MCP, archivos fuera del proyecto…) se permite sin preguntar, y el agente "
+                               "puede hacer cualquier cambio. El plan del modo Plan y las preguntas de Claude se "
+                               "siguen mostrando."));
+    connect(m_autoCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_autoApprove = on;
+        QSettings().setValue(QStringLiteral("chat/autoApprove"), on);
+    });
+
     m_contextButton = pill(QStringLiteral("◎"));
     m_contextButton->setCheckable(true);
     m_contextButton->setChecked(m_autoContext);
@@ -584,6 +600,7 @@ void ChatView::buildUi()
 
     row->addWidget(m_modeButton);
     row->addWidget(m_modelButton);
+    row->addWidget(m_autoCheck);
     row->addStretch(1);
     row->addWidget(m_busyLabel);
     row->addWidget(m_fileButton);
@@ -1493,7 +1510,7 @@ void ChatView::onPermission(const QString &requestId, const QString &tool, const
         showQuestionCard(requestId, input);
         return;
     }
-    if (isAlwaysAllowed(tool, input)) {
+    if (m_autoApprove || isAlwaysAllowed(tool, input)) {
         m_session->allowTool(requestId, input);
         return;
     }
@@ -1850,6 +1867,8 @@ ChatPanel::ChatPanel(McpEditorHost *host, QWidget *parent)
         "QToolButton#chatPill { border:none; color:%7; padding:2px 6px; border-radius:4px; }"
         "QToolButton#chatPill:hover, QToolButton#chatPill:checked { color:%5; background:%6; }"
         "QToolButton#chatPill::menu-indicator { image:none; }"
+        "QCheckBox#chatAuto { color:%7; spacing:4px; padding:0 4px; }"
+        "QCheckBox#chatAuto:checked { color:%4; font-weight:bold; }"
         "QToolButton#chatSend { border:none; background:%4; color:%1; font-weight:bold; padding:2px 9px; border-radius:11px; }"
         "QPushButton#chatPrimary { background:%4; color:%1; font-weight:bold; border:none; border-radius:4px; padding:4px 12px; }"
         "QToolButton#chatHeaderButton { border:none; color:%7; padding:2px 6px; }"

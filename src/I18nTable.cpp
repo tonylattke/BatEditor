@@ -1618,6 +1618,10 @@ extern const char *const kSpanishToEnglish[][2] = {
      "Files or folder to open."},
     {"Abrir una ventana nueva aunque ya haya otra.",
      "Open a new window even if one is already open."},
+    {"Auto",
+     "Auto"},
+    {"Modo automático: todo lo que necesite tu permiso (ejecutar comandos, usar la web, servidores MCP, archivos fuera del proyecto…) se permite sin preguntar, y el agente puede hacer cualquier cambio. El plan del modo Plan y las preguntas de Claude se siguen mostrando.",
+     "Automatic mode: anything that needs your permission (running commands, using the web, MCP servers, files outside the project…) is allowed without asking, and the agent can make any change. Plan mode plans and Claude's questions are still shown."},
 };
 extern const int kSpanishToEnglishCount = int(sizeof(kSpanishToEnglish) / sizeof(kSpanishToEnglish[0]));
 

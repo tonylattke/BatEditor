@@ -705,6 +705,8 @@ EN = {
     'Adjuntar archivos o imágenes (también puedes pegar una imagen con Ctrl+V o arrastrar archivos)': 'Attach files or images (you can also paste an image with Ctrl+V or drag files in)',
     'Mira los archivos adjuntos.': 'Take a look at the attached files.',
     'No se pudieron adjuntar: %1': 'Could not attach: %1',
+    'Auto': 'Auto',
+    'Modo automático: todo lo que necesite tu permiso (ejecutar comandos, usar la web, servidores MCP, archivos fuera del proyecto…) se permite sin preguntar, y el agente puede hacer cualquier cambio. El plan del modo Plan y las preguntas de Claude se siguen mostrando.': "Automatic mode: anything that needs your permission (running commands, using the web, MCP servers, files outside the project…) is allowed without asking, and the agent can make any change. Plan mode plans and Claude's questions are still shown.",
 }
 
 # Tabla de atajos (HTML): se traduce por frases

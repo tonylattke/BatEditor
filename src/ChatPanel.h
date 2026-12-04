@@ -125,6 +125,7 @@ private:
     QString m_activeModel;       // el que informa la CLI al arrancar (system/init)
     QJsonArray m_models;
     bool m_autoContext = true;
+    bool m_autoApprove = false;          // modo automático: todo permiso se concede sin preguntar
 
     QScrollArea *m_scroll = nullptr;
     QWidget *m_list = nullptr;
@@ -134,6 +135,7 @@ private:
     QToolButton *m_modeButton = nullptr;
     QToolButton *m_modelButton = nullptr;
     QToolButton *m_contextButton = nullptr;
+    class QCheckBox *m_autoCheck = nullptr;
     QToolButton *m_attachButton = nullptr;
     QToolButton *m_fileButton = nullptr;     // 📎 adjuntar archivos o imágenes
     QWidget *m_attachBar = nullptr;          // adjuntos pendientes (con ✕ para quitarlos)
