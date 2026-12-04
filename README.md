@@ -219,6 +219,13 @@ repositorio; también en el clic derecho de su pestaña), «Abrir en el editor»
      - Plegar/desplegar esta sección, desplegar todo y plegar todo.
      «Guardar parche…» escribe `git diff [--cached] --binary` en un `.patch` para `git apply`.
 
+**Agrupado por carpetas.** La pestaña *Archivos* agrupa los archivos de cada sección por carpeta
+(`▾ src/app/` y debajo sus archivos, sangrados; las carpetas con una sola subcarpeta se muestran
+juntas, como `src/decrypter/`). Un clic en una carpeta la pliega o despliega, y el **clic derecho
+sobre una carpeta** selecciona todos sus archivos de esa sección y abre el menú de archivos
+(Stage, Unstage, descartar, borrar…) para todos ellos a la vez. Se activa o desactiva con
+«Agrupar por carpeta» en el clic derecho de una cabecera de sección o de la zona vacía de la lista.
+
 **Selección múltiple y menú contextual.** En la pestaña *Archivos* puedes seleccionar varios
 archivos con `Ctrl+clic` y `Shift+clic`, incluso de secciones distintas. `Shift+Enter` prepara o
 quita de preparados los seleccionados. El clic derecho, en la lista o sobre la cabecera de un

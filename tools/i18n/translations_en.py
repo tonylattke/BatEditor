@@ -412,6 +412,7 @@ EN = {
     'Plegar': 'Collapse',
     'Desplegar todo': 'Expand All',
     'Plegar todo': 'Collapse All',
+    'Agrupar por carpeta': 'Group by Folder',
     'Guardar parche': 'Save Patch',
     'Parches (*.patch *.diff);;Todos los archivos (*)': 'Patches (*.patch *.diff);;All Files (*)',
     'No se pudo guardar el parche.\n\n%1': 'Could not save the patch.\n\n%1',

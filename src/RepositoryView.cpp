@@ -20,6 +20,7 @@
 #include <QListWidget>
 #include <QFileDialog>
 #include <QMenu>
+#include <QMap>
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QPainter>
@@ -667,6 +668,7 @@ void RepositoryView::buildUi()
         showSelection();
     });
 
+    m_groupByFolder = QSettings().value(QStringLiteral("git/groupFilesByFolder"), true).toBool();
     m_files = new QListWidget(this);
     m_files->setObjectName(QStringLiteral("fileList"));
     m_files->setUniformItemSizes(true);
@@ -679,8 +681,21 @@ void RepositoryView::buildUi()
             showSectionMenu(section, m_files->viewport()->mapToGlobal(pos));
             return;
         }
-        if (item && !selectedFiles().isEmpty())
+        if (item && item->data(KindRole).toString() == QLatin1String("folder")) {
+            showFolderMenu(item, m_files->viewport()->mapToGlobal(pos));
+            return;
+        }
+        if (item && !selectedFiles().isEmpty()) {
             showFileMenu(m_files->viewport()->mapToGlobal(pos));
+            return;
+        }
+        // Zona vacía: cómo se muestra la lista
+        QMenu menu(this);
+        QAction *group = menu.addAction(tr("Agrupar por carpeta"));
+        group->setCheckable(true);
+        group->setChecked(m_groupByFolder);
+        connect(group, &QAction::toggled, this, &RepositoryView::setGroupByFolder);
+        menu.exec(m_files->viewport()->mapToGlobal(pos));
     });
     for (int key : {int(Qt::Key_Return), int(Qt::Key_Enter)}) {
         auto *sc = new QShortcut(QKeySequence(Qt::SHIFT | key), m_files);
@@ -691,6 +706,10 @@ void RepositoryView::buildUi()
         const QString section = item->data(SectionHeaderRole).toString();
         if (!section.isEmpty()) {
             toggleSection(section);
+            return;
+        }
+        if (item->data(KindRole).toString() == QLatin1String("folder")) {
+            toggleFolder(item);
             return;
         }
         const QString key = item->data(KeyRole).toString();
@@ -1692,6 +1711,7 @@ void RepositoryView::showWorkingDirectory()
         layout->addWidget(clean);
     }
     layout->addStretch(1);
+    groupFileList();
 
     setDetailWidget(content, form);
     m_fileSlots = fileSlots;
@@ -1845,6 +1865,7 @@ void RepositoryView::showCommit(const QString &commitId)
         fi->setToolTip(QStringLiteral("%1  (+%2 −%3)").arg(describeChangeCode(f.code)).arg(f.additions).arg(f.deletions));
     }
     layout->addStretch(1);
+    groupFileList();
 
     setDetailWidget(content);
     m_fileSlots = fileSlots;
@@ -3593,6 +3614,11 @@ void RepositoryView::showSectionMenu(const QString &id, const QPoint &globalPos)
     menu.addAction(collapsed ? tr("Desplegar") : tr("Plegar"), this, [this, id] { toggleSection(id); });
     menu.addAction(tr("Desplegar todo"), this, [this] { setAllSectionsCollapsed(false); });
     menu.addAction(tr("Plegar todo"), this, [this] { setAllSectionsCollapsed(true); });
+    menu.addSeparator();
+    QAction *group = menu.addAction(tr("Agrupar por carpeta"));
+    group->setCheckable(true);
+    group->setChecked(m_groupByFolder);
+    connect(group, &QAction::toggled, this, &RepositoryView::setGroupByFolder);
     menu.exec(globalPos);
 }
 
@@ -3979,4 +4005,183 @@ void RepositoryView::rewriteHistory(const QString &op, const QString &sha, const
     else
         title = tr("Eliminar %1");
     runGit(args, title.arg(sha.left(7)), env);
+}
+
+// ---------------------------------------------------------------------------
+// Pestaña Archivos agrupada por carpetas
+// ---------------------------------------------------------------------------
+// Reordena las filas ya creadas: dentro de cada sección, una fila por carpeta
+// (las cadenas de carpetas con una sola subcarpeta se compactan: "src/app") y
+// debajo, sangrados, sus archivos con solo el nombre. Las filas de archivo
+// conservan sus datos, así que la selección y los menús siguen funcionando.
+namespace {
+struct FolderNode {
+    QMap<QString, FolderNode *> dirs;   // ordenadas por nombre
+    QList<QListWidgetItem *> files;
+    ~FolderNode() { qDeleteAll(dirs); }
+};
+
+QString folderKey(const QString &section, const QString &folder)
+{
+    return section + QLatin1Char('|') + folder;
+}
+} // namespace
+
+void RepositoryView::groupFileList()
+{
+    if (!m_groupByFolder || m_files->count() == 0)
+        return;
+    // Selección actual (las filas se sacan y se vuelven a meter)
+    QSet<QListWidgetItem *> selected;
+    for (QListWidgetItem *item : m_files->selectedItems())
+        selected.insert(item);
+
+    struct Block {
+        QListWidgetItem *header = nullptr;
+        QList<QListWidgetItem *> files;
+    };
+    QList<Block> blocks;
+    while (m_files->count() > 0) {
+        QListWidgetItem *item = m_files->takeItem(0);
+        if (item->data(FilePathRole).toString().isEmpty()) {
+            blocks.append(Block{item, {}});
+        } else {
+            if (blocks.isEmpty())
+                blocks.append(Block{});
+            blocks.last().files.append(item);
+        }
+    }
+
+    const Theme::Colors &c = Theme::colors();
+    for (const Block &block : std::as_const(blocks)) {
+        if (block.header)
+            m_files->addItem(block.header);
+        if (block.files.isEmpty())
+            continue;
+        const QString section = block.files.first()->data(SectionRole).toString();
+        FolderNode root;
+        for (QListWidgetItem *item : block.files) {
+            const QStringList parts = item->data(FilePathRole).toString().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            FolderNode *node = &root;
+            for (int i = 0; i + 1 < parts.size(); ++i) {
+                FolderNode *&child = node->dirs[parts.at(i)];
+                if (!child)
+                    child = new FolderNode;
+                node = child;
+            }
+            node->files.append(item);
+        }
+        // Recorrido: carpetas primero (compactadas), luego los archivos de ese nivel
+        std::function<void(FolderNode *, const QString &, int)> addRows = [&](FolderNode *node, const QString &prefix,
+                                                                              int depth) {
+            const QString indent(depth * 4, QLatin1Char(' '));
+            for (auto it = node->dirs.cbegin(); it != node->dirs.cend(); ++it) {
+                QString label = it.key();
+                FolderNode *dir = it.value();
+                while (dir->files.isEmpty() && dir->dirs.size() == 1) {
+                    label += QLatin1Char('/') + dir->dirs.firstKey();
+                    dir = dir->dirs.first();
+                }
+                const QString path = prefix.isEmpty() ? label : prefix + QLatin1Char('/') + label;
+                const bool collapsed = m_collapsedFolders.contains(folderKey(section, path));
+                const QString arrow(collapsed ? QChar(0x25B8) : QChar(0x25BE));
+                auto *row = new QListWidgetItem(QStringLiteral("%1%2  %3/").arg(indent, arrow, label));
+                row->setFlags(Qt::ItemIsEnabled);   // no seleccionable: clic = plegar, clic derecho = sus archivos
+                row->setData(KindRole, QStringLiteral("folder"));
+                row->setData(SectionRole, section);
+                row->setData(IdRole, path);   // carpeta (ruta relativa)
+                row->setForeground(c.muted);
+                row->setToolTip(path + QLatin1Char('/'));
+                m_files->addItem(row);
+                addRows(dir, path, depth + 1);
+            }
+            for (QListWidgetItem *item : std::as_const(node->files)) {
+                const QString code = item->data(CodeRole).toString();
+                const QString name = item->data(FilePathRole).toString().section(QLatin1Char('/'), -1);
+                const QString shownCode = code == QLatin1String("?") ? QStringLiteral("U") : code;
+                item->setText(QStringLiteral("%1%2   %3").arg(indent, shownCode, name));
+                if (!item->toolTip().contains(item->data(FilePathRole).toString()))
+                    item->setToolTip(item->data(FilePathRole).toString() + QStringLiteral("\n") + item->toolTip());
+                m_files->addItem(item);
+            }
+        };
+        addRows(&root, QString(), 0);
+    }
+    for (QListWidgetItem *item : std::as_const(selected))
+        if (m_files->row(item) >= 0)
+            item->setSelected(true);
+    applyFolderCollapse();
+}
+
+// Oculta lo que hay dentro de las carpetas plegadas
+void RepositoryView::applyFolderCollapse()
+{
+    for (int i = 0; i < m_files->count(); ++i) {
+        QListWidgetItem *item = m_files->item(i);
+        const bool isFolder = item->data(KindRole).toString() == QLatin1String("folder");
+        const QString path = isFolder ? item->data(IdRole).toString() : item->data(FilePathRole).toString();
+        if (path.isEmpty()) {
+            item->setHidden(false);
+            continue;
+        }
+        const QString section = item->data(SectionRole).toString();
+        bool hidden = false;
+        for (const QString &key : std::as_const(m_collapsedFolders)) {
+            const QString prefix = section + QLatin1Char('|');
+            if (!key.startsWith(prefix))
+                continue;
+            const QString folder = key.mid(prefix.size());
+            if (path.startsWith(folder + QLatin1Char('/')) && path != folder) {
+                hidden = true;
+                break;
+            }
+        }
+        item->setHidden(hidden);
+    }
+}
+
+void RepositoryView::toggleFolder(QListWidgetItem *folderRow)
+{
+    const QString folder = folderRow->data(IdRole).toString();
+    const QString key = folderKey(folderRow->data(SectionRole).toString(), folder);
+    const bool collapse = !m_collapsedFolders.contains(key);
+    if (collapse)
+        m_collapsedFolders.insert(key);
+    else
+        m_collapsedFolders.remove(key);
+    QString text = folderRow->text();
+    const int arrow = text.indexOf(collapse ? QChar(0x25BE) : QChar(0x25B8));
+    if (arrow >= 0)
+        text[arrow] = collapse ? QChar(0x25B8) : QChar(0x25BE);
+    folderRow->setText(text);
+    applyFolderCollapse();
+}
+
+// Clic derecho en una carpeta: se seleccionan todos sus archivos de esa sección
+// y se abre el menú de archivos (Stage, Unstage, Descartar, …) para todos ellos
+void RepositoryView::showFolderMenu(QListWidgetItem *folderRow, const QPoint &globalPos)
+{
+    const QString folder = folderRow->data(IdRole).toString();
+    const QString section = folderRow->data(SectionRole).toString();
+    m_files->clearSelection();
+    int count = 0;
+    for (int i = 0; i < m_files->count(); ++i) {
+        QListWidgetItem *item = m_files->item(i);
+        if (item->data(SectionRole).toString() == section
+            && item->data(FilePathRole).toString().startsWith(folder + QLatin1Char('/'))) {
+            item->setSelected(true);
+            ++count;
+        }
+    }
+    if (count > 0)
+        showFileMenu(globalPos);
+}
+
+void RepositoryView::setGroupByFolder(bool group)
+{
+    if (group == m_groupByFolder)
+        return;
+    m_groupByFolder = group;
+    QSettings().setValue(QStringLiteral("git/groupFilesByFolder"), group);
+    showSelection();   // vuelve a construir la lista
 }

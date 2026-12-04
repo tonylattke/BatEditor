@@ -1484,6 +1484,8 @@ extern const char *const kSpanishToEnglish[][2] = {
      "Expand All"},
     {"Plegar todo",
      "Collapse All"},
+    {"Agrupar por carpeta",
+     "Group by Folder"},
     {"Guardar parche",
      "Save Patch"},
     {"Parches (*.patch *.diff);;Todos los archivos (*)",

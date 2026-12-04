@@ -96,6 +96,12 @@ private:
     void toggleSection(const QString &id);
     void setAllSectionsCollapsed(bool collapsed);
     void showSectionMenu(const QString &id, const QPoint &globalPos);
+    // Pestaña Archivos agrupada por carpetas (filas de carpeta plegables; clic derecho = sus archivos)
+    void groupFileList();
+    void applyFolderCollapse();
+    void toggleFolder(QListWidgetItem *folderRow);
+    void showFolderMenu(QListWidgetItem *folderRow, const QPoint &globalPos);
+    void setGroupByFolder(bool group);
     void savePatch(bool staged);
     void savePatchFromGit(const QStringList &args, const QString &suggestedName);
     // Menú contextual de la lista de commits
@@ -232,6 +238,8 @@ private:
     QList<QPointer<LazyFileSlot>> m_lazySlots;            // huecos aún sin diff
     bool m_materializeQueued = false;
     QSet<QString> m_collapsedSections;   // ids de las secciones plegadas
+    bool m_groupByFolder = true;         // pestaña Archivos agrupada por carpetas
+    QSet<QString> m_collapsedFolders;    // "sección|carpeta" plegadas en la pestaña Archivos
     QHash<QString, QList<FileRef>> m_sectionFiles;  // archivos de cada sección mostrada
     // Descarta resultados de recargas anteriores; los hilos de fondo también lo leen
     std::shared_ptr<std::atomic<int>> m_locationStateGeneration = std::make_shared<std::atomic<int>>(0);
