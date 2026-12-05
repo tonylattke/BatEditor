@@ -350,6 +350,10 @@ ImageViewer::ImageViewer(QWidget *parent)
     bar->addWidget(m_frameLabel);
     m_nextButton = button(QStringLiteral("▶"), tr("Imagen siguiente (→)"));
     m_playButton = button(tr("Pausa"), tr("Reproducir o pausar la animación (Espacio)"));
+    // Ancho fijo para que no salte al cambiar entre "Pausa" y "Reproducir"
+    m_playButton->setMinimumWidth(qMax(m_playButton->fontMetrics().horizontalAdvance(tr("Pausa")),
+                                       m_playButton->fontMetrics().horizontalAdvance(tr("Reproducir")))
+                                  + 24);
 
     auto *status = new QWidget(this);
     status->setObjectName(QStringLiteral("viewerToolbar"));

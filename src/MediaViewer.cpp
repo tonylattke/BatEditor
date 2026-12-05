@@ -9,7 +9,9 @@
 #include <QComboBox>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
+#include <QPixmap>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLocale>
@@ -22,6 +24,7 @@
 #include <QSlider>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QVideoWidget>
@@ -122,6 +125,93 @@ private:
     bool m_decoding = false;
 };
 
+// Iconos de reproducir/pausa dibujados a mano: con caracteres (▶ / ❚❚) cada uno sale de una
+// fuente distinta y el botón cambia de tamaño
+static QIcon playPauseIcon(bool pause, const QColor &color)
+{
+    constexpr int size = 16;
+    QIcon icon;
+    for (qreal dpr : {1.0, 1.5, 2.0, 3.0}) {
+        QPixmap pixmap(QSize(size, size) * dpr);
+        pixmap.setDevicePixelRatio(dpr);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        if (pause) {
+            p.drawRoundedRect(QRectF(3.5, 2.5, 3.5, 11), 1, 1);
+            p.drawRoundedRect(QRectF(9, 2.5, 3.5, 11), 1, 1);
+        } else {
+            const QPointF triangle[3] = {QPointF(4, 2.5), QPointF(13.5, 8), QPointF(4, 13.5)};
+            p.drawPolygon(triangle, 3);
+        }
+        p.end();
+        icon.addPixmap(pixmap);
+    }
+    return icon;
+}
+
+// ---------------------------------------------------------------------------
+// Barra de avance: un clic salta a ese punto y se puede arrastrar desde ahí
+// (QSlider por defecto solo avanza un "paso" al hacer clic fuera del tirador)
+// ---------------------------------------------------------------------------
+class SeekSlider : public QSlider
+{
+public:
+    explicit SeekSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent)
+    {
+        setMouseTracking(true);
+        setMinimumHeight(20);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    std::function<QString(int)> describe;   // texto del tooltip para un valor (el tiempo)
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() != Qt::LeftButton || maximum() <= minimum()) {
+            event->ignore();
+            return;
+        }
+        setSliderDown(true);   // emite sliderPressed
+        moveTo(event->position().x());
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (isSliderDown())
+            moveTo(event->position().x());
+        if (describe && maximum() > minimum())
+            QToolTip::showText(event->globalPosition().toPoint(), describe(valueAt(event->position().x())), this);
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && isSliderDown()) {
+            moveTo(event->position().x());
+            setSliderDown(false);   // emite sliderReleased
+        }
+        event->accept();
+    }
+
+private:
+    int valueAt(double x) const
+    {
+        const double margin = 7.0;   // medio tirador
+        const double ratio = qBound(0.0, (x - margin) / qMax(1.0, width() - 2 * margin), 1.0);
+        return minimum() + int(std::llround(ratio * (double(maximum()) - double(minimum()))));
+    }
+
+    void moveTo(double x)
+    {
+        setSliderPosition(valueAt(x));   // con el tirador pulsado emite sliderMoved
+    }
+};
+
 // ---------------------------------------------------------------------------
 // MediaViewer
 // ---------------------------------------------------------------------------
@@ -203,13 +293,23 @@ MediaViewer::MediaViewer(bool video, QWidget *parent)
     auto *controls = new QWidget(this);
     controls->setObjectName(QStringLiteral("viewerToolbar"));
     controls->setAttribute(Qt::WA_StyledBackground);
-    controls->setStyleSheet(toolbarStyle());
+    controls->setStyleSheet(
+        toolbarStyle()
+        + QStringLiteral("QSlider::groove:horizontal { height: 6px; background: %1; border-radius: 3px; }"
+                         "QSlider::sub-page:horizontal { background: %2; border-radius: 3px; }"
+                         "QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px;"
+                         " background: %3; }"
+                         "QSlider::handle:horizontal:hover { background: %2; }")
+              .arg(c.border.name(), c.accent.name(), c.foreground.name()));
     auto *controlsLayout = new QVBoxLayout(controls);
     controlsLayout->setContentsMargins(10, 6, 10, 6);
     controlsLayout->setSpacing(4);
-    m_seek = new QSlider(Qt::Horizontal, controls);
+    auto *seek = new SeekSlider(controls);
+    seek->describe = [](int ms) { return formatDuration(ms); };
+    m_seek = seek;
     m_seek->setFocusPolicy(Qt::NoFocus);
     m_seek->setRange(0, 0);
+    m_seek->setPageStep(5000);
     controlsLayout->addWidget(m_seek);
     auto *row = new QHBoxLayout;
     row->setSpacing(6);
@@ -222,8 +322,10 @@ MediaViewer::MediaViewer(bool video, QWidget *parent)
         row->addWidget(b);
         return b;
     };
-    m_playButton = button(QStringLiteral("▶"), tr("Reproducir / pausa (Espacio)"));
-    m_playButton->setMinimumWidth(36);
+    m_playButton = button(QString(), tr("Reproducir / pausa (Espacio)"));
+    m_playButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_playButton->setIconSize(QSize(16, 16));
+    m_playButton->setFixedSize(36, 28);   // mismo hueco en los dos estados
     m_time = new QLabel(QStringLiteral("0:00 / 0:00"), controls);
     m_time->setMinimumWidth(m_time->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00 / 00:00:00")));
     row->addWidget(m_time);
@@ -276,7 +378,13 @@ MediaViewer::MediaViewer(bool video, QWidget *parent)
         connect(m_fullButton, &QToolButton::clicked, this, &MediaViewer::toggleFullScreen);
 
     connect(m_seek, &QSlider::sliderPressed, this, [this] { m_userSeeking = true; });
-    connect(m_seek, &QSlider::sliderMoved, this, [this](int value) { m_player->setPosition(value); });
+    connect(m_seek, &QSlider::sliderMoved, this, [this](int value) {
+        // Mientras se arrastra: el vídeo va a ese punto y el tiempo muestra el segundo elegido
+        m_player->setPosition(value);
+        m_time->setText(QStringLiteral("%1 / %2").arg(formatDuration(value), formatDuration(m_player->duration())));
+        if (m_wave)
+            m_wave->setPosition(value);
+    });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
         m_player->setPosition(m_seek->value());
         m_userSeeking = false;
@@ -397,7 +505,7 @@ void MediaViewer::toggleFullScreen()
 void MediaViewer::updatePlayButton()
 {
     const bool playing = m_player->playbackState() == QMediaPlayer::PlayingState;
-    m_playButton->setText(playing ? QStringLiteral("❚❚") : QStringLiteral("▶"));
+    m_playButton->setIcon(playPauseIcon(playing, Theme::colors().foreground));
 }
 
 void MediaViewer::updateTime()
