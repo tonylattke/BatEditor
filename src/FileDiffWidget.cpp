@@ -12,6 +12,8 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QToolButton>
@@ -49,9 +51,32 @@ QString describeChangeCode(QChar code)
 // ---------------------------------------------------------------------------
 // DiffTextView
 // ---------------------------------------------------------------------------
+namespace {
+
+class DiffLineNumberArea : public QWidget
+{
+public:
+    explicit DiffLineNumberArea(DiffTextView *view) : QWidget(view), m_view(view) {}
+
+protected:
+    void paintEvent(QPaintEvent *e) override { m_view->paintLineNumbers(e); }
+
+private:
+    DiffTextView *m_view;
+};
+
+} // namespace
+
 DiffTextView::DiffTextView(QWidget *parent)
     : QPlainTextEdit(parent)
 {
+    m_lineNumbers = new DiffLineNumberArea(this);
+    connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {
+        if (dy)
+            m_lineNumbers->scroll(0, dy);
+        else
+            m_lineNumbers->update(0, rect.y(), m_lineNumbers->width(), rect.height());
+    });
     setReadOnly(true);
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -69,7 +94,88 @@ DiffTextView::DiffTextView(QWidget *parent)
 void DiffTextView::setDiffText(const QString &text)
 {
     setPlainText(text);
+    computeLineNumbers();
     fitHeight();
+}
+
+void DiffTextView::computeLineNumbers()
+{
+    static const QRegularExpression hunkHeader(QStringLiteral("^@@+ -(\\d+)(?:,\\d+)? \\+(\\d+)"));
+    m_numbers.clear();
+    int oldLine = 0, newLine = 0, highest = 1;
+    bool inHunk = false;
+    for (QTextBlock block = document()->firstBlock(); block.isValid(); block = block.next()) {
+        const QString line = block.text();
+        QPair<int, int> numbers(0, 0);
+        if (line.startsWith(QLatin1String("@@"))) {
+            const QRegularExpressionMatch m = hunkHeader.match(line);
+            inHunk = m.hasMatch();
+            if (inHunk) {
+                oldLine = m.captured(1).toInt();
+                newLine = m.captured(2).toInt();
+            }
+        } else if (inHunk && line.startsWith(QLatin1Char('-'))) {
+            numbers.first = oldLine++;
+        } else if (inHunk && line.startsWith(QLatin1Char('+'))) {
+            numbers.second = newLine++;
+        } else if (inHunk && (line.startsWith(QLatin1Char(' ')) || (line.isEmpty() && block.next().isValid()))) {
+            numbers = {oldLine++, newLine++};
+        } else if (line.startsWith(QLatin1String("diff ")) || line.startsWith(QLatin1String("--- "))) {
+            inHunk = false;   // cabeceras de otro archivo
+        }
+        highest = qMax(highest, qMax(numbers.first, numbers.second));
+        m_numbers.append(numbers);
+    }
+    m_digits = qMax(2, int(QString::number(highest).size()));
+    setViewportMargins(numberColumnWidth() * 2 + 8, 0, 0, 0);
+}
+
+int DiffTextView::numberColumnWidth() const
+{
+    return fontMetrics().horizontalAdvance(QLatin1Char('9')) * m_digits + 10;
+}
+
+void DiffTextView::resizeEvent(QResizeEvent *e)
+{
+    QPlainTextEdit::resizeEvent(e);
+    const QRect cr = contentsRect();
+    m_lineNumbers->setGeometry(cr.left(), cr.top(), numberColumnWidth() * 2 + 8, cr.height());
+}
+
+void DiffTextView::paintLineNumbers(QPaintEvent *event)
+{
+    const Theme::Colors &c = Theme::colors();
+    QPainter painter(m_lineNumbers);
+    painter.fillRect(event->rect(), c.backgroundAlt);
+    painter.setFont(font());
+    const int column = numberColumnWidth();
+    const int lineHeight = fontMetrics().height();
+
+    QTextBlock block = firstVisibleBlock();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    while (block.isValid() && top <= event->rect().bottom()) {
+        const int bottom = top + qRound(blockBoundingRect(block).height());
+        const int index = block.blockNumber();
+        if (block.isVisible() && bottom >= event->rect().top() && index < m_numbers.size()) {
+            const QPair<int, int> &n = m_numbers.at(index);
+            // Fondo de la fila como el del texto: verde para añadidas, rojo para borradas
+            if (n.first && !n.second)
+                painter.fillRect(0, top, m_lineNumbers->width(), bottom - top, c.removedBg);
+            else if (n.second && !n.first)
+                painter.fillRect(0, top, m_lineNumbers->width(), bottom - top, c.addedBg);
+            painter.setPen(c.lineNumber);
+            if (n.first)
+                painter.drawText(0, top, column - 6, lineHeight, Qt::AlignRight, QString::number(n.first));
+            if (n.second)
+                painter.drawText(column, top, column - 6, lineHeight, Qt::AlignRight, QString::number(n.second));
+        }
+        block = block.next();
+        top = bottom;
+    }
+    // Separador entre los números y el texto
+    painter.setPen(c.border);
+    painter.drawLine(m_lineNumbers->width() - 1, event->rect().top(), m_lineNumbers->width() - 1,
+                     event->rect().bottom());
 }
 
 void DiffTextView::fitHeight()
