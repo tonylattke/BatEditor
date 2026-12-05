@@ -88,6 +88,8 @@ private:
     QList<FileRef> selectedFiles() const;
     void selectFileForMenu(const QString &key);
     void showFileMenu(const QPoint &globalPos);
+    void resolveConflicts(const QStringList &paths, bool theirs);
+    void launchMergeTool(const QStringList &paths);
     void toggleStageSelected();
     void stageFiles(const QList<FileRef> &files, bool stage);
     void discardFiles(const QList<FileRef> &files);

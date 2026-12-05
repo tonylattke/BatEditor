@@ -2455,7 +2455,15 @@ void RepositoryView::showFileMenu(const QPoint &globalPos)
     const FileRef first = files.first();
 
     QList<FileRef> stageable, staged, discardable, onDisk;
+    QStringList conflicted, inMerge;   // inMerge: archivos del directorio de trabajo durante un merge
+    const bool merging = m_repo.isMerging();
     for (const FileRef &f : files) {
+        if (f.section != QLatin1String("commit") && f.code == QLatin1Char('U')
+            && !conflicted.contains(f.path))
+            conflicted << f.path;
+        if (merging && f.section != QLatin1String("commit") && f.code != QLatin1Char('?')
+            && !inMerge.contains(f.path))
+            inMerge << f.path;
         if (f.section == QLatin1String("staged"))
             staged << f;
         else if (f.section == QLatin1String("unstaged") || f.section == QLatin1String("untracked"))
@@ -2468,6 +2476,44 @@ void RepositoryView::showFileMenu(const QPoint &globalPos)
 
     QMenu menu(this);
     const QKeySequence stageKey(Qt::SHIFT | Qt::Key_Enter); // se muestra como "Shift+Enter"
+
+    // --- Conflictos de merge (submenú, como en Sublime Merge) ---
+    if (!conflicted.isEmpty() || !inMerge.isEmpty()) {
+        QStringList resolved;   // en el merge pero ya sin conflicto
+        for (const QString &p : inMerge)
+            if (!conflicted.contains(p))
+                resolved << p;
+        QStringList restartable = conflicted;
+        restartable << resolved;
+        const bool hasConflicts = !conflicted.isEmpty();
+
+        QMenu *sub = menu.addMenu(tr("Resolver conflictos"));
+        QAction *tool = sub->addAction(tr("Abrir herramienta de merge externa"), this,
+                                       [this, conflicted] { launchMergeTool(conflicted); });
+        tool->setEnabled(hasConflicts);
+        sub->addSeparator();
+        sub->addAction(tr("Resolver usando 'Mío'"), this, [this, conflicted] { resolveConflicts(conflicted, false); })
+            ->setEnabled(hasConflicts);
+        sub->addAction(tr("Resolver usando 'Suyo'"), this, [this, conflicted] { resolveConflicts(conflicted, true); })
+            ->setEnabled(hasConflicts);
+        sub->addSeparator();
+        sub->addAction(tr("Reiniciar merge"), this, [this, restartable] {
+               report(m_repo.restartMerge(restartable), tr("reiniciar el merge del archivo"));
+               m_workingSelected = true;
+               reload();
+           })->setEnabled(merging && !restartable.isEmpty());
+        sub->addAction(tr("Marcar como resuelto"), this, [this, conflicted] {
+               report(m_repo.stagePaths(conflicted), tr("marcar como resuelto"));
+               m_workingSelected = true;
+               reload();
+           })->setEnabled(hasConflicts);
+        sub->addAction(tr("Marcar como no resuelto"), this, [this, resolved] {
+               report(m_repo.markUnresolved(resolved), tr("marcar como no resuelto"));
+               m_workingSelected = true;
+               reload();
+           })->setEnabled(merging && !resolved.isEmpty());
+        menu.addSeparator();
+    }
 
     // --- Preparar / quitar / descartar / borrar ---
     if (!stageable.isEmpty()) {
@@ -2600,6 +2646,42 @@ void RepositoryView::stageFiles(const QList<FileRef> &files, bool stage)
     const bool ok = paths.isEmpty() || (stage ? m_repo.stagePaths(paths) : m_repo.unstagePaths(paths));
     report(ok, stage ? tr("preparar") : tr("quitar de preparados"));
     reload();
+}
+
+void RepositoryView::resolveConflicts(const QStringList &paths, bool theirs)
+{
+    const bool ok = m_repo.resolveConflicts(paths, theirs);
+    report(ok, theirs ? tr("usar sus cambios (theirs)") : tr("usar mis cambios (ours)"));
+    if (ok)
+        Q_EMIT statusMessage(plural(int(paths.size()), tr("Conflicto resuelto"), tr("%1 conflictos resueltos")));
+    m_workingSelected = true;
+    reload();
+}
+
+void RepositoryView::launchMergeTool(const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    const QString git = GitRepository::gitExecutable();
+    if (git.isEmpty()) {
+        QMessageBox::warning(this, tr("Git"), tr("No se encontró git en el PATH"));
+        return;
+    }
+    if (m_repo.configValue(QStringLiteral("merge.tool")).isEmpty()) {
+        QMessageBox::information(
+            this, tr("Herramienta de merge"),
+            tr("No hay ninguna herramienta de merge configurada en Git.\n\n"
+               "Configúrala desde una terminal, por ejemplo:\n"
+               "git config --global merge.tool meld"));
+        return;
+    }
+    QStringList args{QStringLiteral("mergetool"), QStringLiteral("--no-prompt"), QStringLiteral("--")};
+    args << paths;
+    const QString time = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
+    if (QProcess::startDetached(git, args, m_repo.workdir()))
+        appendLog(QStringLiteral("\n[%1] git mergetool %2\n").arg(time, paths.join(QLatin1Char(' '))));
+    else
+        QMessageBox::warning(this, tr("Git"), tr("No se pudo abrir la herramienta de merge"));
 }
 
 void RepositoryView::discardFiles(const QList<FileRef> &files)

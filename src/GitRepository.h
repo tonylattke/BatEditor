@@ -150,6 +150,13 @@ public:
     bool unstagePaths(const QStringList &paths);
     bool unstageAll();
     bool discard(const QString &path);
+    // Resuelve conflictos de merge quedándose con la versión de la otra rama (theirs) o la
+    // propia (ours) y deja el archivo preparado; si esa versión borró el archivo, lo borra
+    bool resolveConflicts(const QStringList &paths, bool theirs);
+    bool restartMerge(const QStringList &paths);     // git checkout -m: vuelve a dejar el conflicto
+    bool markUnresolved(const QStringList &paths);   // git update-index --unresolve
+    bool isMerging() const;                          // hay un merge en curso (MERGE_HEAD)
+    QString configValue(const QString &key) const;   // git config --get (vacío si no existe)
     bool discardAll();   // índice y directorio de trabajo como HEAD (git reset --hard); no toca los sin seguimiento
     // Aplica un bloque @@ de diff unificado (con cabecera generada para este archivo)
     bool applyHunk(const FileChange &file, const QString &hunk, bool toIndex, bool reverse);

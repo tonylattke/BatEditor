@@ -1084,6 +1084,8 @@ QList<GitRepository::FileChange> GitRepository::workingChanges(bool staged) cons
                 const auto it = byPath.constFind(e.path);
                 if (it != byPath.constEnd()) {
                     merged.append(changes.at(*it));
+                    if (e.code == QLatin1Char('U'))
+                        merged.last().code = e.code;
                 } else {
                     FileChange c;
                     c.path = e.path;
@@ -1290,6 +1292,85 @@ bool GitRepository::applyHunk(const FileChange &file, const QString &hunk, bool 
         return false;
     }
     return true;
+}
+
+bool GitRepository::resolveConflicts(const QStringList &paths, bool theirs)
+{
+    if (!m_repo || paths.isEmpty())
+        return false;
+    if (gitExecutable().isEmpty()) {
+        m_lastError = gtr("No se encontró git en el PATH");
+        return false;
+    }
+    const QString lit = QStringLiteral("--literal-pathspecs");
+    // Etapas del índice en conflicto: 1 base, 2 ours, 3 theirs
+    const char wanted = theirs ? '3' : '2';
+    QStringList toCheckout, toRemove;
+    for (const QString &path : paths) {
+        QByteArray out;
+        if (!runGitCapture(m_workdir, {lit, QStringLiteral("ls-files"), QStringLiteral("-u"),
+                                       QStringLiteral("--"), path},
+                           &out, &m_lastError))
+            return false;
+        bool hasVersion = false;
+        for (const QByteArray &line : out.split('\n')) {
+            // "<modo> <sha> <etapa>\t<ruta>"
+            const int tab = line.indexOf('\t');
+            if (tab >= 2 && line.at(tab - 1) == wanted && line.at(tab - 2) == ' ')
+                hasVersion = true;
+        }
+        if (hasVersion)
+            toCheckout << path;
+        else
+            toRemove << path;
+    }
+    bool ok = true;
+    if (!toCheckout.isEmpty()) {
+        ok = runGitOnPaths(m_workdir, {lit, QStringLiteral("checkout"),
+                                       theirs ? QStringLiteral("--theirs") : QStringLiteral("--ours")},
+                           toCheckout, &m_lastError)
+            && runGitOnPaths(m_workdir, {lit, QStringLiteral("add")}, toCheckout, &m_lastError);
+    }
+    if (ok && !toRemove.isEmpty())
+        ok = runGitOnPaths(m_workdir, {lit, QStringLiteral("rm"), QStringLiteral("-f"), QStringLiteral("-q")},
+                           toRemove, &m_lastError);
+    reloadIndex();
+    return ok;
+}
+
+bool GitRepository::restartMerge(const QStringList &paths)
+{
+    if (!m_repo || paths.isEmpty())
+        return false;
+    const bool ok = runGitOnPaths(m_workdir, {QStringLiteral("--literal-pathspecs"), QStringLiteral("checkout"),
+                                              QStringLiteral("-m")},
+                                  paths, &m_lastError);
+    reloadIndex();
+    return ok;
+}
+
+bool GitRepository::markUnresolved(const QStringList &paths)
+{
+    if (!m_repo || paths.isEmpty())
+        return false;
+    const bool ok = runGitOnPaths(m_workdir, {QStringLiteral("update-index"), QStringLiteral("--unresolve")},
+                                  paths, &m_lastError);
+    reloadIndex();
+    return ok;
+}
+
+bool GitRepository::isMerging() const
+{
+    return m_repo && QFileInfo::exists(QDir(gitDir()).filePath(QStringLiteral("MERGE_HEAD")));
+}
+
+QString GitRepository::configValue(const QString &key) const
+{
+    QByteArray out;
+    if (!m_repo || !runGitCapture(m_workdir, {QStringLiteral("config"), QStringLiteral("--get"), key}, &out, nullptr,
+                                  15'000))
+        return {};
+    return QString::fromUtf8(out).trimmed();
 }
 
 bool GitRepository::discardAll()
