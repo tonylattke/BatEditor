@@ -149,10 +149,15 @@ archivos abiertos.
 - Barra de estado con línea y columna, número de cursores, sangría y lenguaje.
 - Respeta los finales de línea CRLF/LF de cada archivo y guarda de forma atómica.
 - **Visor de modelos FBX**: al abrir un `.fbx` (binario 7.x o ASCII) se muestra el modelo en 3D
-  en lugar del texto. La cámara encuadra el objeto al abrirlo y gira a su alrededor:
-  botón izquierdo para girar, derecho o central para desplazar, rueda para acercar y `F`,
-  doble clic o «Encuadrar» para volver a centrarlo. Muestra mallas, triángulos y versión;
-  el archivo nunca se modifica. Usa OpenGL (módulos Qt OpenGL y OpenGLWidgets).
+  en lugar del texto, encuadrado al abrirlo. La cámara se maneja como el viewport de
+  **Unreal Engine**: botón derecho + arrastrar para mirar, botón derecho + `W` `A` `S` `D`
+  para volar (`Q`/`E` bajar/subir; la rueda con el botón derecho pulsado cambia la velocidad),
+  botón izquierdo + arrastrar para avanzar y girar, botón central (o izquierdo + derecho) para
+  desplazar, rueda para avanzar/retroceder, `Alt` + izquierdo/derecho/central para orbitar,
+  acercar o desplazar, flechas para moverse y `F` o «Encuadrar» para volver a centrarlo.
+  Botones **Materiales** (colores difusos y texturas difusas, incrustadas o junto al `.fbx`;
+  PNG, JPG y BMP) y **Wireframe** (solo aristas). El archivo nunca se modifica. Usa OpenGL
+  (módulos Qt OpenGL y OpenGLWidgets).
 
 **Fuente:** se usan las mismas fuentes que Sublime Text trae por defecto en cada sistema:
 **Consolas** en Windows, **Menlo** en macOS y **DejaVu Sans Mono** en Linux, a 10 pt

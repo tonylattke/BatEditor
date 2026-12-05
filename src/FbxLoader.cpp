@@ -525,6 +525,13 @@ Mat geometricTransform(const Node *model)
 struct Builder {
     std::map<std::string, const Node *> models;
     std::map<std::string, const Node *> geometries;
+    std::map<std::string, const Node *> materials;
+    std::map<std::string, const Node *> textures;
+    std::map<std::string, const Node *> videos;
+    std::map<std::string, std::vector<std::string>> modelMaterials;   // en el orden de las conexiones
+    std::map<std::string, std::string> materialTexture;               // material → textura difusa
+    std::map<std::string, std::string> textureVideo;                  // textura → vídeo (imagen incrustada)
+    std::map<std::string, int> materialIndex;                         // material → Scene::materials
     std::map<std::string, std::string> modelParent;                 // modelo → modelo padre
     std::map<std::string, std::vector<std::string>> geometryModels; // geometría → modelos que la usan
     std::map<std::string, Mat> globalCache;
@@ -546,7 +553,55 @@ struct Builder {
     }
 };
 
-void appendMesh(const Node *geometry, const Mat &world, Scene *scene, const std::string &name)
+// Capa por esquina (normales, UV, materiales): datos, índices y forma de asignarlos
+struct Layer {
+    std::vector<double> data;
+    std::vector<double> index;
+    std::string mapping;
+    bool indexed = false;
+
+    void read(const Node *layer, const char *dataName, const char *indexName)
+    {
+        if (!layer)
+            return;
+        data = numbers(layer->child(dataName));
+        if (indexName)
+            index = numbers(layer->child(indexName));
+        if (const Node *n = layer->child("MappingInformationType"))
+            mapping = n->text(0);
+        if (const Node *n = layer->child("ReferenceInformationType"))
+            indexed = n->text(0) == "IndexToDirect" || n->text(0) == "Index";
+    }
+
+    // Elemento (de `width` valores) para una esquina; -1 si no hay o no se entiende
+    std::int64_t element(std::size_t corner, std::int64_t vertex, std::size_t polygon, int width) const
+    {
+        if (data.empty())
+            return -1;
+        std::int64_t idx;
+        if (mapping == "ByPolygonVertex")
+            idx = std::int64_t(corner);
+        else if (mapping == "ByVertice" || mapping == "ByVertex")
+            idx = vertex;
+        else if (mapping == "ByPolygon")
+            idx = std::int64_t(polygon);
+        else if (mapping == "AllSame")
+            idx = 0;
+        else
+            return -1;
+        if (indexed) {
+            if (idx < 0 || std::size_t(idx) >= index.size())
+                return -1;
+            idx = std::int64_t(index[std::size_t(idx)]);
+        }
+        if (idx < 0 || (std::size_t(idx) + 1) * std::size_t(width) > data.size())
+            return -1;
+        return idx;
+    }
+};
+
+void appendMesh(const Node *geometry, const Mat &world, const std::vector<int> &materials, Scene *scene,
+                const std::string &name)
 {
     const std::vector<double> positions = numbers(geometry->child("Vertices"));
     const std::vector<double> polygon = numbers(geometry->child("PolygonVertexIndex"));
@@ -554,52 +609,30 @@ void appendMesh(const Node *geometry, const Mat &world, Scene *scene, const std:
     if (vertexCount == 0 || polygon.empty())
         return;
 
-    // Normales del archivo, si las hay en un formato conocido
-    std::vector<double> normals, normalIndex;
-    std::string mapping, reference;
-    if (const Node *layer = geometry->child("LayerElementNormal")) {
-        normals = numbers(layer->child("Normals"));
-        normalIndex = numbers(layer->child("NormalsIndex"));
-        if (const Node *n = layer->child("MappingInformationType"))
-            mapping = n->text(0);
-        if (const Node *n = layer->child("ReferenceInformationType"))
-            reference = n->text(0);
+    // Normales, UV y material por polígono, si el archivo los trae
+    Layer normals, uvs, materialLayer;
+    normals.read(geometry->child("LayerElementNormal"), "Normals", "NormalsIndex");
+    uvs.read(geometry->child("LayerElementUV"), "UV", "UVIndex");
+    if (const Node *layer = geometry->child("LayerElementMaterial")) {
+        materialLayer.read(layer, "Materials", nullptr);
+        materialLayer.indexed = false;   // los valores ya son índices de material
     }
-    const bool indexed = reference == "IndexToDirect" || reference == "Index";
 
     double nm[9];
     world.normalMatrix(nm);
 
-    Mesh mesh;
-    mesh.name = name;
-    mesh.vertices.reserve(polygon.size() * 6);
+    // Una malla por material usado (índice local del modelo → malla)
+    std::map<int, Mesh> parts;
 
     struct Corner { std::int64_t vertex; std::size_t corner; };
     std::vector<Corner> poly;
     std::size_t polygonIndex = 0;
 
     auto fileNormal = [&](const Corner &c, double *out) -> bool {
-        if (normals.empty())
+        const std::int64_t idx = normals.element(c.corner, c.vertex, polygonIndex, 3);
+        if (idx < 0)
             return false;
-        std::int64_t idx;
-        if (mapping == "ByPolygonVertex")
-            idx = std::int64_t(c.corner);
-        else if (mapping == "ByVertice" || mapping == "ByVertex")
-            idx = c.vertex;
-        else if (mapping == "ByPolygon")
-            idx = std::int64_t(polygonIndex);
-        else if (mapping == "AllSame")
-            idx = 0;
-        else
-            return false;
-        if (indexed) {
-            if (idx < 0 || std::size_t(idx) >= normalIndex.size())
-                return false;
-            idx = std::int64_t(normalIndex[std::size_t(idx)]);
-        }
-        if (idx < 0 || std::size_t(idx) * 3 + 2 >= normals.size())
-            return false;
-        const double *n = &normals[std::size_t(idx) * 3];
+        const double *n = &normals.data[std::size_t(idx) * 3];
         out[0] = nm[0] * n[0] + nm[1] * n[1] + nm[2] * n[2];
         out[1] = nm[3] * n[0] + nm[4] * n[1] + nm[5] * n[2];
         out[2] = nm[6] * n[0] + nm[7] * n[1] + nm[8] * n[2];
@@ -609,6 +642,13 @@ void appendMesh(const Node *geometry, const Mat &world, Scene *scene, const std:
 
     auto emitPolygon = [&]() {
         if (poly.size() >= 3) {
+            int local = 0;
+            if (!materialLayer.data.empty()) {
+                const std::int64_t m = materialLayer.element(poly[0].corner, poly[0].vertex, polygonIndex, 1);
+                if (m >= 0)
+                    local = int(materialLayer.data[std::size_t(m)]);
+            }
+            Mesh &mesh = parts[local];
             for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
                 const Corner tri[3] = {poly[0], poly[k], poly[k + 1]};
                 double p[3][3];
@@ -628,6 +668,9 @@ void appendMesh(const Node *geometry, const Mat &world, Scene *scene, const std:
                         mesh.vertices.push_back(float(p[v][a]));
                     for (int a = 0; a < 3; ++a)
                         mesh.vertices.push_back(float(n[a]));
+                    const std::int64_t uv = uvs.element(tri[v].corner, tri[v].vertex, polygonIndex, 2);
+                    mesh.vertices.push_back(uv >= 0 ? float(uvs.data[std::size_t(uv) * 2]) : 0.0f);
+                    mesh.vertices.push_back(uv >= 0 ? float(uvs.data[std::size_t(uv) * 2 + 1]) : 0.0f);
                     for (int a = 0; a < 3; ++a) {
                         scene->min[a] = std::min(scene->min[a], float(p[v][a]));
                         scene->max[a] = std::max(scene->max[a], float(p[v][a]));
@@ -653,8 +696,63 @@ void appendMesh(const Node *geometry, const Mat &world, Scene *scene, const std:
     if (!poly.empty())
         emitPolygon();
 
-    if (!mesh.vertices.empty())
-        scene->meshes.push_back(std::move(mesh));
+    for (auto &part : parts) {
+        if (part.second.vertices.empty())
+            continue;
+        part.second.name = name;
+        const int local = part.first;
+        part.second.material = (local >= 0 && local < int(materials.size())) ? materials[std::size_t(local)] : -1;
+        scene->meshes.push_back(std::move(part.second));
+    }
+}
+
+// Material de la escena para un nodo Material del FBX (se crea la primera vez que se usa)
+int sceneMaterial(Builder &b, const std::string &id, Scene *scene)
+{
+    const auto known = b.materialIndex.find(id);
+    if (known != b.materialIndex.end())
+        return known->second;
+    const auto node = b.materials.find(id);
+    if (node == b.materials.end())
+        return -1;
+    Material m;
+    if (node->second->props.size() > 1)
+        m.name = cleanName(node->second->text(1));
+    double color[3];
+    if (property(node->second, "DiffuseColor", color, 3) || property(node->second, "Diffuse", color, 3))
+        for (int i = 0; i < 3; ++i)
+            m.diffuse[i] = float(std::clamp(color[i], 0.0, 1.0));
+    const auto tex = b.materialTexture.find(id);
+    if (tex != b.materialTexture.end()) {
+        if (const auto t = b.textures.find(tex->second); t != b.textures.end()) {
+            const Node *texture = t->second;
+            if (const Node *n = texture->child("FileName"))
+                m.textureFile = n->text(0);
+            else if (const Node *n2 = texture->child("Filename"))
+                m.textureFile = n2->text(0);
+            if (const Node *n = texture->child("RelativeFilename"))
+                m.textureRelative = n->text(0);
+            const auto video = b.textureVideo.find(tex->second);
+            if (video != b.textureVideo.end()) {
+                if (const auto v = b.videos.find(video->second); v != b.videos.end()) {
+                    if (const Node *content = v->second->child("Content"); content && !content->props.empty()) {
+                        const Prop &p = content->props[0];
+                        if (!p.str.empty()) {
+                            m.textureData.assign(p.str.begin(), p.str.end());
+                            m.textureDataIsBase64 = p.type == 'S';
+                        }
+                    }
+                    if (m.textureFile.empty())
+                        if (const Node *n = v->second->child("Filename"))
+                            m.textureFile = n->text(0);
+                }
+            }
+        }
+    }
+    const int index = int(scene->materials.size());
+    scene->materials.push_back(std::move(m));
+    b.materialIndex[id] = index;
+    return index;
 }
 
 bool buildScene(const std::vector<Node> &top, Scene *scene, std::string *error)
@@ -686,15 +784,39 @@ bool buildScene(const std::vector<Node> &top, Scene *scene, std::string *error)
             }
         } else if (o.name == "Geometry" && o.child("Vertices")) {
             b.geometries[id] = &o;
+        } else if (o.name == "Material") {
+            b.materials[id] = &o;
+        } else if (o.name == "Texture") {
+            b.textures[id] = &o;
+        } else if (o.name == "Video") {
+            b.videos[id] = &o;
         }
     }
     if (connections) {
         for (const Node &c : connections->children) {
-            if ((c.name != "C" && c.name != "Connect") || c.props.size() < 3 || c.text(0) != "OO")
+            if ((c.name != "C" && c.name != "Connect") || c.props.size() < 3)
                 continue;
+            const std::string kind = c.text(0);
             const std::string child = objectId(c.props[1]);
             const std::string parent = objectId(c.props[2]);
-            if (b.geometries.count(child) && b.models.count(parent)) {
+            if (b.textures.count(child) && b.materials.count(parent)) {
+                // Textura de un material: la difusa manda; si no hay nombre de canal, la primera
+                const std::string channel = kind == "OP" ? c.text(3) : std::string();
+                const bool diffuse = channel == "DiffuseColor" || channel == "Diffuse" || channel == "Maya|baseColor"
+                    || channel == "base_color" || channel == "BaseColor";
+                if (diffuse || !b.materialTexture.count(parent))
+                    b.materialTexture[parent] = child;
+                continue;
+            }
+            if (b.videos.count(child) && b.textures.count(parent)) {
+                b.textureVideo[parent] = child;
+                continue;
+            }
+            if (kind != "OO")
+                continue;
+            if (b.materials.count(child) && b.models.count(parent)) {
+                b.modelMaterials[parent].push_back(child);
+            } else if (b.geometries.count(child) && b.models.count(parent)) {
                 auto &list = b.geometryModels[child];
                 if (std::find(list.begin(), list.end(), parent) == list.end())
                     list.push_back(parent);
@@ -726,13 +848,16 @@ bool buildScene(const std::vector<Node> &top, Scene *scene, std::string *error)
         const auto users = b.geometryModels.find(g.first);
         const std::string geoName = g.second->props.size() > 1 ? cleanName(g.second->text(1)) : std::string();
         if (users == b.geometryModels.end() || users->second.empty()) {
-            appendMesh(g.second, axis, scene, geoName);
+            appendMesh(g.second, axis, {}, scene, geoName);
             continue;
         }
         for (const std::string &modelId : users->second) {
             const Node *model = b.models[modelId];
             const std::string name = model->props.size() > 1 ? cleanName(model->text(1)) : geoName;
-            appendMesh(g.second, axis * b.global(modelId) * geometricTransform(model), scene, name);
+            std::vector<int> materials;
+            for (const std::string &materialId : b.modelMaterials[modelId])
+                materials.push_back(sceneMaterial(b, materialId, scene));
+            appendMesh(g.second, axis * b.global(modelId) * geometricTransform(model), materials, scene, name);
         }
     }
     if (scene->meshes.empty()) {

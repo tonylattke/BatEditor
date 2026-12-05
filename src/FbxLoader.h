@@ -13,14 +13,28 @@ namespace Fbx {
 using Inflate = std::function<bool(const unsigned char *src, std::size_t srcLen,
                                    unsigned char *dst, std::size_t dstLen)>;
 
+// Por cada esquina de triángulo: x y z, nx ny nz, u v (ya en coordenadas de la escena, Y hacia arriba)
+constexpr int kFloatsPerVertex = 8;
+
+struct Material {
+    std::string name;
+    float diffuse[3] = {0.8f, 0.8f, 0.8f};
+    // Textura difusa: ruta tal como la guarda el FBX, ruta relativa y, si va incrustada, su contenido
+    std::string textureFile;
+    std::string textureRelative;
+    std::vector<unsigned char> textureData;
+    bool textureDataIsBase64 = false;   // FBX ASCII
+};
+
 struct Mesh {
     std::string name;
-    // Por cada esquina de triángulo: x y z nx ny nz, ya en coordenadas de la escena (Y hacia arriba)
+    int material = -1;   // índice en Scene::materials o -1
     std::vector<float> vertices;
 };
 
 struct Scene {
     std::vector<Mesh> meshes;
+    std::vector<Material> materials;
     float min[3] = {0, 0, 0};
     float max[3] = {0, 0, 0};
     std::size_t triangles = 0;
