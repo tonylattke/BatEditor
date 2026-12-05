@@ -340,6 +340,33 @@ QString GitRepository::gitExecutable()
     return git;
 }
 
+QProcess *GitRepository::exportVersion(const QString &workdir, const QString &rev, const QString &path,
+                                      const QString &destFile, QObject *parent)
+{
+    const QString git = gitExecutable();
+    if (git.isEmpty())
+        return nullptr;
+    auto *p = new QProcess(parent);
+    p->setWorkingDirectory(workdir);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+    p->setProcessEnvironment(env);
+#ifdef Q_OS_WIN
+    p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *a) {
+        a->flags |= 0x08000000; // CREATE_NO_WINDOW
+    });
+#endif
+    p->setStandardOutputFile(destFile);
+    QObject::connect(p, &QProcess::finished, p, &QObject::deleteLater);
+    QObject::connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            p->deleteLater();
+    });
+    // "<rev>:<ruta>" o ":<ruta>" (índice); --filters aplica smudge (LFS) y finales de línea
+    p->start(git, {QStringLiteral("cat-file"), QStringLiteral("--filters"), rev + QLatin1Char(':') + path});
+    return p;
+}
+
 bool GitRepository::init(const QString &path, QString *error)
 {
     git_repository *repo = nullptr;

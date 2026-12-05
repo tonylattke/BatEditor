@@ -1,9 +1,16 @@
 #include "FileDiffWidget.h"
 
 #include "DiffHighlighter.h"
+#include "FileViewer.h"
 #include "Theme.h"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
+#include <QLocale>
+#include <QPointer>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QContextMenuEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -317,6 +324,150 @@ private:
     QWidget *m_buttons;
 };
 
+// Una versión del archivo en un visor: se extrae con git a un temporal y se abre
+class VersionPane : public QWidget
+{
+public:
+    VersionPane(const QString &title, FileViewer::Kind kind, QWidget *parent)
+        : QWidget(parent), m_kind(kind)
+    {
+        const Theme::Colors &c = Theme::colors();
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        m_title = new QLabel(title, this);
+        m_title->setTextFormat(Qt::RichText);
+        m_title->setContentsMargins(8, 4, 8, 4);
+        m_title->setAutoFillBackground(true);
+        QPalette p = m_title->palette();
+        p.setColor(QPalette::Window, c.panel);
+        m_title->setPalette(p);
+        layout->addWidget(m_title);
+        m_status = new QLabel(this);
+        m_status->setAlignment(Qt::AlignCenter);
+        m_status->setWordWrap(true);
+        QPalette sp = m_status->palette();
+        sp.setColor(QPalette::WindowText, c.muted);
+        m_status->setPalette(sp);
+        layout->addWidget(m_status, 1);
+        m_titleText = title;
+    }
+
+    void showMessage(const QString &text) { m_status->setText(text); }
+
+    void openFile(const QString &path)
+    {
+        if (m_viewer)
+            return;
+        m_status->hide();
+        m_viewer = FileViewer::create(m_kind, this);
+        static_cast<QVBoxLayout *>(layout())->addWidget(m_viewer, 1);
+        m_viewer->load(path, nullptr);
+        m_title->setText(QStringLiteral("%1 <span style='color:%2'>· %3</span>")
+                             .arg(m_titleText, Theme::colors().muted.name(),
+                                  QLocale().formattedDataSize(QFileInfo(path).size(), 1,
+                                                              QLocale::DataSizeTraditionalFormat)));
+    }
+
+    void closeViewer()
+    {
+        delete m_viewer;   // antes de borrar el temporal (en Windows no se puede si está abierto)
+    }
+
+private:
+    FileViewer::Kind m_kind;
+    QLabel *m_title;
+    QLabel *m_status;
+    QString m_titleText;
+    QPointer<FileViewer> m_viewer;
+};
+
+// Antes y después, uno al lado del otro
+class VersionComparison : public QWidget
+{
+public:
+    VersionComparison(const GitRepository::FileChange &change, FileViewer::Kind kind, const QString &workdir,
+                      const QString &oldRev, const QString &newRev, QWidget *parent)
+        : QWidget(parent)
+    {
+        setFixedHeight(440);
+        auto *layout = new QHBoxLayout(this);
+        layout->setContentsMargins(28, 6, 8, 8);
+        layout->setSpacing(8);
+        const QString oldPath = change.oldPath.isEmpty() ? change.path : change.oldPath;
+        const QString name = QFileInfo(change.path).fileName();
+        auto describe = [](const QString &rev) {
+            if (rev == FileDiffWidget::kWorkTree)
+                return QObject::tr("directorio de trabajo");
+            if (rev.isEmpty())
+                return QObject::tr("preparado (índice)");
+            return rev.size() > 12 ? rev.left(10) : rev;
+        };
+        auto addPane = [&](const QString &title, const QString &rev, const QString &path, const QString &tag,
+                           bool isOld) {
+            auto *pane = new VersionPane(QStringLiteral("<b>%1</b> · %2").arg(title, describe(rev).toHtmlEscaped()),
+                                         kind, this);
+            layout->addWidget(pane, 1);
+            m_panes << pane;
+            if (rev.isNull()) {
+                pane->showMessage(isOld ? QObject::tr("El archivo no existía.") : QObject::tr("El archivo se ha borrado."));
+                return;
+            }
+            if (rev == FileDiffWidget::kWorkTree) {
+                pane->openFile(QDir(workdir).absoluteFilePath(path));
+                return;
+            }
+            if (!m_temp.isValid()) {
+                pane->showMessage(QObject::tr("No se pudo crear una carpeta temporal."));
+                return;
+            }
+            // Mismo nombre y extensión: los visores eligen el formato por ella
+            const QString dest = m_temp.filePath(tag + QLatin1Char('_') + name);
+            pane->showMessage(QObject::tr("Cargando la versión…"));
+            QProcess *p = GitRepository::exportVersion(workdir, rev, path, dest, this);
+            if (!p) {
+                pane->showMessage(QObject::tr("No se encontró git en el PATH"));
+                return;
+            }
+            QPointer<VersionPane> guard(pane);
+            QObject::connect(p, &QProcess::finished, this, [guard, dest, p](int code, QProcess::ExitStatus status) {
+                if (!guard)
+                    return;
+                if (status == QProcess::NormalExit && code == 0)
+                    guard->openFile(dest);
+                else
+                    guard->showMessage(QObject::tr("No se pudo obtener esta versión:\n%1")
+                                           .arg(QString::fromUtf8(p->readAllStandardError()).trimmed()));
+            });
+            QObject::connect(p, &QProcess::errorOccurred, this, [guard](QProcess::ProcessError error) {
+                if (guard && error == QProcess::FailedToStart)
+                    guard->showMessage(QObject::tr("No se pudo ejecutar git"));
+            });
+        };
+        addPane(QObject::tr("Antes"), oldRev, oldPath, QStringLiteral("antes"), true);
+        addPane(QObject::tr("Después"), newRev, change.path, QStringLiteral("despues"), false);
+    }
+
+    ~VersionComparison() override
+    {
+        for (VersionPane *pane : std::as_const(m_panes))
+            pane->closeViewer();
+    }
+
+private:
+    QTemporaryDir m_temp;
+    QList<VersionPane *> m_panes;
+};
+
+// Archivos que se comparan con los visores: binarios o punteros de Git LFS
+bool wantsVisualComparison(const GitRepository::FileChange &change)
+{
+    if (FileViewer::kindFor(change.path) == FileViewer::Kind::None)
+        return false;
+    return change.binary || change.patch.isEmpty()
+        || change.patch.contains(QLatin1String("git-lfs.github.com/spec"));
+}
+
 // Valor de la propiedad "change" que usa la hoja de estilo global (QLabel#diffCode)
 const char *changeKind(QChar code)
 {
@@ -404,7 +555,11 @@ void FileDiffWidget::buildBody()
     m_body = new QWidget(this);
     auto *bl = new QVBoxLayout(m_body);
     bl->setContentsMargins(0, 0, 0, 0);
-    if (change.binary || change.patch.isEmpty()) {
+    if (m_hasVersions && wantsVisualComparison(change)) {
+        // Imágenes, vídeo, audio, PDF, FBX…: las dos versiones en sus visores
+        bl->addWidget(new VersionComparison(change, FileViewer::kindFor(change.path), m_workdir, m_oldRev, m_newRev,
+                                            m_body));
+    } else if (change.binary || change.patch.isEmpty()) {
         auto *msg = new QLabel(change.binary ? tr("Archivo binario: no se muestra el contenido.")
                                              : (change.truncated ? tr("Demasiados archivos: diff omitido.")
                                                                  : tr("Sin cambios de contenido.")),
@@ -439,6 +594,18 @@ void FileDiffWidget::showEvent(QShowEvent *e)
     QWidget::showEvent(e);
     if (m_expanded && !m_body)
         buildBody();
+}
+
+const QString FileDiffWidget::kWorkTree = QStringLiteral("\x01worktree");
+
+void FileDiffWidget::setVersions(const QString &workdir, const QString &oldRev, const QString &newRev)
+{
+    m_workdir = workdir;
+    const QChar code = m_change.code;
+    // Nuevo o sin seguimiento: no hay versión anterior; borrado: no hay nueva
+    m_oldRev = (code == QLatin1Char('A') || code == QLatin1Char('?')) ? QString() : oldRev;
+    m_newRev = code == QLatin1Char('D') ? QString() : newRev;
+    m_hasVersions = true;
 }
 
 QToolButton *FileDiffWidget::addAction(const QString &text, const QString &toolTip)

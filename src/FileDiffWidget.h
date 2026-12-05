@@ -47,6 +47,11 @@ public:
                             HunkActions hunkActions = HunkActions::None);
 
     QToolButton *addAction(const QString &text, const QString &toolTip);
+    // De dónde sacar las dos versiones del archivo para compararlas con los visores
+    // (imágenes, vídeo, audio, PDF, FBX…). rev: commit ("HEAD", SHA), "" = índice,
+    // kWorkTree = el archivo en disco; una rev nula = esa versión no existe.
+    static const QString kWorkTree;
+    void setVersions(const QString &workdir, const QString &oldRev, const QString &newRev);
     void setExpanded(bool expanded);
     bool isExpanded() const { return m_expanded; }
     const GitRepository::FileChange &change() const { return m_change; }
@@ -70,6 +75,10 @@ private:
     QVBoxLayout *m_layout;
     QWidget *m_body = nullptr;
     bool m_expanded = false;
+    QString m_workdir;
+    QString m_oldRev;
+    QString m_newRev;
+    bool m_hasVersions = false;
 };
 
 QColor colorForChangeCode(QChar code);

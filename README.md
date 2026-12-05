@@ -239,6 +239,11 @@ repositorio; también en el clic derecho de su pestaña), «Abrir en el editor»
      «Preparar todo» o «Quitar todo». Si un archivo tiene **varios bloques** de diff (`@@`),
      cada bloque muestra **Preparar bloque** / **Descartar bloque** (cambios sin preparar) o
      **Quitar bloque** / **Descartar bloque** (preparados), como en Sublime Merge.
+   - **Imágenes, vídeo, audio, PDF, FBX y demás binarios con visor** (también los de Git LFS):
+     en lugar de «archivo binario» se ven **Antes** y **Después** lado a lado con los visores del
+     modo editor. Sin preparar: índice → disco; preparados: `HEAD` → índice; en un commit: su
+     padre → el commit. Cada versión se extrae con `git cat-file --filters` a una carpeta
+     temporal (aplica LFS); si el archivo es nuevo o se borró, ese lado lo indica.
    - Con **muchos archivos** (más de 40 en una sección o en un commit) los diffs empiezan plegados
      y se crean al desplazarse hasta ellos, así que miles de cambios no bloquean la interfaz.
      En ese caso los renombrados solo se detectan si el contenido es idéntico (como hace Git):

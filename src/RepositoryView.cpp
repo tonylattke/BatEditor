@@ -1632,6 +1632,11 @@ void RepositoryView::showWorkingDirectory()
             const QString key = id + QLatin1Char(':') + f.path;
             auto build = [this, f, id, key, lazy, hunkActions](QWidget *parent) {
                 auto *w = new FileDiffWidget(f, parent, hunkActions);
+                // Binarios con visor: preparados = HEAD → índice; el resto = índice → disco
+                if (id == QLatin1String("staged"))
+                    w->setVersions(m_repo.workdir(), QStringLiteral("HEAD"), QStringLiteral(""));
+                else
+                    w->setVersions(m_repo.workdir(), QStringLiteral(""), FileDiffWidget::kWorkTree);
                 if (lazy)
                     w->setExpanded(false);
                 const QString abs = QDir(m_repo.workdir()).absoluteFilePath(f.path);
@@ -1826,10 +1831,13 @@ void RepositoryView::showCommit(const QString &commitId)
     QList<QPointer<LazyFileSlot>> lazySlots;
     int placeholderHeight = -1;
     const bool many = changes.size() > kLazyFileThreshold;
+    const QString parentId = d.parents.isEmpty() ? QString() : d.parents.first();   // con merges, el primero
+    const QString thisId = d.id;
     for (const auto &f : changes) {
         const QString key = QStringLiteral("commit:") + f.path;
-        auto build = [this, f, key, many](QWidget *parent) {
+        auto build = [this, f, key, many, parentId, thisId](QWidget *parent) {
             auto *w = new FileDiffWidget(f, parent);
+            w->setVersions(m_repo.workdir(), parentId, thisId);
             if (many)
                 w->setExpanded(false);
             if (f.code != QLatin1Char('D')) {

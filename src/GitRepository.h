@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 
+class QObject;
+class QProcess;
 struct git_repository;
 struct git_index;
 
@@ -100,6 +102,11 @@ public:
 
     // Ruta del programa git (vacía si no está instalado); se usa para las operaciones remotas y clonar.
     static QString gitExecutable();
+    // Copia una versión de un archivo a destFile con "git cat-file --filters" (aplica Git LFS).
+    // rev: commit ("HEAD", SHA) o vacío para la del índice. Devuelve el proceso ya lanzado
+    // (se borra solo al terminar) o nullptr si no hay git.
+    static QProcess *exportVersion(const QString &workdir, const QString &rev, const QString &path,
+                                   const QString &destFile, QObject *parent);
     // Crea un repositorio vacío en `path` (git init).
     static bool init(const QString &path, QString *error = nullptr);
     // Rama y número de cambios del repositorio cuya raíz es exactamente `path`. Abre su propio
