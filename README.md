@@ -148,6 +148,11 @@ archivos abiertos.
 - `Ctrl+P`: ir a archivo con búsqueda difusa. `Ctrl+G`: ir a línea.
 - Barra de estado con línea y columna, número de cursores, sangría y lenguaje.
 - Respeta los finales de línea CRLF/LF de cada archivo y guarda de forma atómica.
+- **Visor de modelos FBX**: al abrir un `.fbx` (binario 7.x o ASCII) se muestra el modelo en 3D
+  en lugar del texto. La cámara encuadra el objeto al abrirlo y gira a su alrededor:
+  botón izquierdo para girar, derecho o central para desplazar, rueda para acercar y `F`,
+  doble clic o «Encuadrar» para volver a centrarlo. Muestra mallas, triángulos y versión;
+  el archivo nunca se modifica. Usa OpenGL (módulos Qt OpenGL y OpenGLWidgets).
 
 **Fuente:** se usan las mismas fuentes que Sublime Text trae por defecto en cada sistema:
 **Consolas** en Windows, **Menlo** en macOS y **DejaVu Sans Mono** en Linux, a 10 pt
@@ -472,6 +477,8 @@ src/
   ClaudeCli.*              Localiza Claude Code, estado de la cuenta, inicio de sesión e instalación
   BatCodeMcpServer.*       Servidor MCP local (HTTP + token) con las herramientas del editor
   EditorTab.*              Pestaña = archivo + barra de búsqueda; carga y guardado
+  FbxLoader.*              Lector de FBX (binario y ASCII) → triángulos con normales
+  ModelViewer.*            Visor 3D (OpenGL) con cámara orbital para los .fbx
   CodeEditor.*             Editor: números de línea, cursores múltiples, sangría, búsqueda
   Minimap.*                Minimapa del editor (vista en miniatura y navegación)
   WordIndex.*              Índice de palabras del proyecto para el autocompletado

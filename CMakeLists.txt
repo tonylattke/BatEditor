@@ -15,7 +15,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # --- Qt 6 -------------------------------------------------------------------
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network OpenGL OpenGLWidgets)
 
 # --- libgit2 ----------------------------------------------------------------
 # 1) vcpkg (Windows/Linux)  2) pkg-config (Linux)  3) búsqueda manual
@@ -78,6 +78,8 @@ set(BATCODE_SOURCES
     src/WordIndex.h            src/WordIndex.cpp
     src/SingleInstance.h       src/SingleInstance.cpp
     src/ShellIntegration.h     src/ShellIntegration.cpp
+    src/FbxLoader.h            src/FbxLoader.cpp
+    src/ModelViewer.h          src/ModelViewer.cpp
     src/EditorTab.h            src/EditorTab.cpp
     src/FindBar.h              src/FindBar.cpp
     src/QuickOpenDialog.h      src/QuickOpenDialog.cpp
@@ -118,7 +120,7 @@ target_compile_definitions(BatCode PRIVATE
     QT_NO_KEYWORDS)
 
 target_link_libraries(BatCode PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets
     ${BATCODE_GIT_TARGET})
 
 if(MSVC)

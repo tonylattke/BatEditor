@@ -11,6 +11,7 @@ struct FoldSyntax;
 class CodeEditor;
 class CsvModel;
 class FindBar;
+class ModelViewer;
 class QComboBox;
 class QFrame;
 class QLineEdit;
@@ -42,6 +43,9 @@ public:
     QString filePath() const { return m_path; }
     void setFilePath(const QString &path);   // el archivo se renombró/movió fuera del editor
     bool isUntitled() const { return m_path.isEmpty(); }
+    // Modelos 3D (.fbx): se muestran en un visor en lugar del editor de texto
+    static bool isModelFile(const QString &path);
+    bool isModelView() const { return m_modelView != nullptr; }
     bool isModified() const;
 
     // Cambios hechos fuera del editor
@@ -107,6 +111,7 @@ private:
     SyntaxHighlighter *m_formattedHighlighter = nullptr;
     QTextBrowser *m_markdownView = nullptr;
     QTableView *m_csvView = nullptr;
+    ModelViewer *m_modelView = nullptr;
     CsvModel *m_csvModel = nullptr;
     QFrame *m_csvOptions = nullptr;          // selector del separador, junto al botón
     QComboBox *m_csvSeparator = nullptr;

@@ -4,6 +4,7 @@
 #include "DiffHighlighter.h"
 #include "FindBar.h"
 #include "LanguageDefinitions.h"
+#include "ModelViewer.h"
 #include "SyntaxHighlighter.h"
 #include "Theme.h"
 
@@ -756,8 +757,34 @@ void EditorTab::rememberDisk(const QByteArray &bytes)
     m_diskModified = info.lastModified();
 }
 
+bool EditorTab::isModelFile(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("fbx"), Qt::CaseInsensitive) == 0;
+}
+
 bool EditorTab::load(const QString &path, QString *error)
 {
+    if (m_kind == Kind::File && isModelFile(path)) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = file.errorString();
+            return false;
+        }
+        m_path = QFileInfo(path).absoluteFilePath();
+        if (!m_modelView) {
+            m_modelView = new ModelViewer(m_pages);
+            m_pages->addWidget(m_modelView);
+            m_editor->setReadOnly(true);
+            setFocusProxy(m_modelView);
+        }
+        m_modelView->loadFile(m_path, nullptr);   // los errores se muestran dentro del visor
+        m_pages->setCurrentWidget(m_modelView);
+        rememberDisk(file.readAll());
+        Q_EMIT titleChanged();
+        return true;
+    }
+
     QString text;
     QByteArray bytes;
     if (!readText(path, &text, &bytes, error))
@@ -793,6 +820,9 @@ EditorTab::DiskState EditorTab::diskState() const
 
 bool EditorTab::reloadFromDisk(QString *error)
 {
+    if (m_modelView)
+        return load(m_path, error);
+
     QString text;
     QByteArray bytes;
     if (!readText(m_path, &text, &bytes, error))
@@ -830,6 +860,8 @@ bool EditorTab::reloadFromDisk(QString *error)
 
 bool EditorTab::save(QString *error)
 {
+    if (m_modelView)
+        return true;   // el visor no modifica el archivo
     if (m_path.isEmpty()) {
         if (error)
             *error = tr("El archivo no tiene ruta");
@@ -860,6 +892,18 @@ bool EditorTab::save(QString *error)
 
 bool EditorTab::saveAs(const QString &path, QString *error)
 {
+    if (m_modelView) {
+        // Guardar como = copiar el modelo tal cual
+        if (QFileInfo(path).absoluteFilePath() == m_path)
+            return true;
+        QFile::remove(path);
+        if (!QFile::copy(m_path, path)) {
+            if (error)
+                *error = tr("No se pudo copiar el archivo");
+            return false;
+        }
+        return load(path, error);
+    }
     m_path = QFileInfo(path).absoluteFilePath();
     applyLanguage();
     const bool ok = save(error);
