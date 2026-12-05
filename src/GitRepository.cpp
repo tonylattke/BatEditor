@@ -4,7 +4,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QProcess>
+#include <QProcessEnvironment>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 
@@ -101,6 +104,154 @@ QString diffToText(git_diff *diff)
     QByteArray out;
     git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, collectDiffLine, &out);
     return QString::fromUtf8(out);
+}
+
+// --- Estado con el git del sistema (repositorios con Git LFS) ----------------
+// libgit2 no conoce el filtro "lfs": en repositorios con Git LFS su estado no
+// coincide con el de la consola (archivos modificados que no aparecen, o al
+// revés tras prepararlos). En esos repositorios se pregunta al git del sistema.
+
+bool usesGitLfs(const QString &workdir)
+{
+    if (workdir.isEmpty())
+        return false;
+    QFile f(QDir(workdir).filePath(QStringLiteral(".gitattributes")));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    return f.readAll().contains("filter=lfs");
+}
+
+bool runGitCapture(const QString &workdir, const QStringList &args, QByteArray *out,
+                   QString *error, int timeoutMs = 300'000)
+{
+    const QString git = GitRepository::gitExecutable();
+    if (git.isEmpty()) {
+        if (error)
+            *error = gtr("No se encontró git en el PATH");
+        return false;
+    }
+    QProcess p;
+    p.setWorkingDirectory(workdir);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+    p.setProcessEnvironment(env);
+#ifdef Q_OS_WIN
+    p.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *a) {
+        a->flags |= 0x08000000; // CREATE_NO_WINDOW
+    });
+#endif
+    p.start(git, args);
+    if (!p.waitForStarted(15'000)) {
+        if (error)
+            *error = gtr("No se pudo ejecutar git");
+        return false;
+    }
+    if (!p.waitForFinished(timeoutMs)) {
+        p.kill();
+        p.waitForFinished(2'000);
+        if (error)
+            *error = gtr("git no terminó a tiempo");
+        return false;
+    }
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+        if (error) {
+            const QString err = QString::fromUtf8(p.readAllStandardError()).trimmed();
+            *error = err.isEmpty() ? gtr("git falló (código %1)").arg(p.exitCode()) : err;
+        }
+        return false;
+    }
+    if (out)
+        *out = p.readAllStandardOutput();
+    return true;
+}
+
+// Rutas en lotes para no pasar del límite de la línea de comandos de Windows
+bool runGitOnPaths(const QString &workdir, const QStringList &prefix, const QStringList &paths,
+                   QString *error)
+{
+    QStringList chunk;
+    int length = 0;
+    auto flush = [&]() {
+        if (chunk.isEmpty())
+            return true;
+        QStringList args = prefix;
+        args << QStringLiteral("--") << chunk;
+        chunk.clear();
+        length = 0;
+        return runGitCapture(workdir, args, nullptr, error);
+    };
+    for (const QString &path : paths) {
+        if (length + path.size() > 20'000 && !flush())
+            return false;
+        chunk << path;
+        length += path.size() + 3;
+    }
+    return flush();
+}
+
+QChar porcelainCode(char c)
+{
+    if (c == 'C')
+        return QLatin1Char('A');
+    return QLatin1Char(c);
+}
+
+// git status --porcelain=v2 -z → listas preparadas / sin preparar
+bool cliStatus(const QString &workdir, QList<GitRepository::StatusEntry> *staged,
+               QList<GitRepository::StatusEntry> *unstaged, bool ignoreSubmodules, QString *error)
+{
+    QStringList args{QStringLiteral("--no-optional-locks"), QStringLiteral("status"),
+                     QStringLiteral("--porcelain=v2"), QStringLiteral("-z"),
+                     QStringLiteral("--untracked-files=all")};
+    if (ignoreSubmodules)
+        args << QStringLiteral("--ignore-submodules=all");
+    QByteArray out;
+    if (!runGitCapture(workdir, args, &out, error))
+        return false;
+
+    const QList<QByteArray> records = out.split('\0');
+    for (int i = 0; i < records.size(); ++i) {
+        const QByteArray &r = records.at(i);
+        if (r.size() < 3)
+            continue;
+        // El campo número n (desde 0) empieza tras n espacios; la ruta es el último y puede tener espacios
+        auto fieldFrom = [&r](int n) -> QByteArray {
+            int pos = 0;
+            for (int k = 0; k < n; ++k) {
+                pos = r.indexOf(' ', pos);
+                if (pos < 0)
+                    return {};
+                ++pos;
+            }
+            return r.mid(pos);
+        };
+        const char kind = r.at(0);
+        if (kind == '?') {
+            unstaged->append({QString::fromUtf8(r.mid(2)), QLatin1Char('?')});
+        } else if (kind == '1' || kind == '2') {
+            const char x = r.at(2);
+            const char y = r.size() > 3 ? r.at(3) : '.';
+            const QString path = QString::fromUtf8(fieldFrom(kind == '1' ? 8 : 9));
+            if (kind == '2')
+                ++i;   // el siguiente registro es la ruta original del renombrado
+            if (path.isEmpty())
+                continue;
+            if (x != '.')
+                staged->append({path, porcelainCode(x)});
+            if (y != '.')
+                unstaged->append({path, porcelainCode(y)});
+        } else if (kind == 'u') {
+            const QString path = QString::fromUtf8(fieldFrom(10));
+            if (!path.isEmpty())
+                unstaged->append({path, QLatin1Char('U')});
+        }
+    }
+    auto byPath = [](const GitRepository::StatusEntry &a, const GitRepository::StatusEntry &b) {
+        return a.path.compare(b.path, Qt::CaseInsensitive) < 0;
+    };
+    std::sort(staged->begin(), staged->end(), byPath);
+    std::sort(unstaged->begin(), unstaged->end(), byPath);
+    return true;
 }
 
 QChar deltaCode(git_delta_t status)
@@ -229,6 +380,19 @@ GitRepository::WorkState GitRepository::workState(const QString &path)
         state.branch = repo.branchName();
     }
 
+    if (usesGitLfs(repo.m_workdir)) {
+        QList<StatusEntry> staged, unstaged;
+        if (cliStatus(repo.m_workdir, &staged, &unstaged, true, nullptr)) {
+            QSet<QString> paths;
+            for (const StatusEntry &e : staged)
+                paths.insert(e.path);
+            for (const StatusEntry &e : unstaged)
+                paths.insert(e.path);
+            state.changes = int(paths.size());
+            return state;
+        }
+    }
+
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
     opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
     opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
@@ -306,6 +470,12 @@ GitRepository::Status GitRepository::status() const
     Status result;
     if (!m_repo)
         return result;
+
+    if (usesGitLfs(m_workdir)) {
+        Status cli;
+        if (cliStatus(m_workdir, &cli.staged, &cli.unstaged, false, &m_lastError))
+            return cli;
+    }
 
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
     opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
@@ -898,7 +1068,34 @@ QList<GitRepository::FileChange> GitRepository::workingChanges(bool staged) cons
             return {};
     }
     DiffPtr diff(raw);
-    return diffToChanges(diff.get());
+    QList<FileChange> changes = diffToChanges(diff.get());
+
+    // Con Git LFS la lista de archivos la decide el git del sistema; libgit2 solo
+    // aporta el detalle (líneas, parche) de los que también ve cambiados.
+    if (!staged && usesGitLfs(m_workdir)) {
+        QList<StatusEntry> cliStaged, cliUnstaged;
+        if (cliStatus(m_workdir, &cliStaged, &cliUnstaged, false, &m_lastError)) {
+            QHash<QString, int> byPath;
+            for (int i = 0; i < changes.size(); ++i)
+                byPath.insert(changes.at(i).path, i);
+            QList<FileChange> merged;
+            merged.reserve(cliUnstaged.size());
+            for (const StatusEntry &e : cliUnstaged) {
+                const auto it = byPath.constFind(e.path);
+                if (it != byPath.constEnd()) {
+                    merged.append(changes.at(*it));
+                } else {
+                    FileChange c;
+                    c.path = e.path;
+                    c.code = e.code;
+                    c.binary = true;   // contenido gestionado por LFS
+                    merged.append(c);
+                }
+            }
+            return merged;
+        }
+    }
+    return changes;
 }
 
 bool GitRepository::checkoutBranch(const QString &branchName)
@@ -932,6 +1129,15 @@ bool GitRepository::stagePaths(const QStringList &paths)
 {
     if (!m_repo || paths.isEmpty())
         return false;
+    // Con Git LFS hay que pasar por el filtro "clean" (guarda el puntero, no el binario)
+    if (usesGitLfs(m_workdir) && !gitExecutable().isEmpty()) {
+        const bool ok = runGitOnPaths(m_workdir,
+                                      {QStringLiteral("--literal-pathspecs"), QStringLiteral("add"),
+                                       QStringLiteral("-A")},
+                                      paths, &m_lastError);
+        reloadIndex();
+        return ok;
+    }
     git_index *raw = nullptr;
     if (!freshIndex(&raw))
         return false;
@@ -986,6 +1192,15 @@ bool GitRepository::discard(const QString &path)
 {
     if (!m_repo)
         return false;
+    // Con Git LFS, git checkout aplica el filtro "smudge" (escribe el binario, no el puntero)
+    if (usesGitLfs(m_workdir) && !gitExecutable().isEmpty()) {
+        QString error;
+        if (runGitOnPaths(m_workdir, {QStringLiteral("--literal-pathspecs"), QStringLiteral("checkout")},
+                          {path}, &error)) {
+            reloadIndex();
+            return true;
+        }
+    }
     PathSpec spec({path});
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
     opts.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
@@ -1081,6 +1296,12 @@ bool GitRepository::discardAll()
 {
     if (!m_repo)
         return false;
+    if (usesGitLfs(m_workdir) && !gitExecutable().isEmpty()) {
+        const bool ok = runGitCapture(m_workdir, {QStringLiteral("reset"), QStringLiteral("--hard"),
+                                                  QStringLiteral("HEAD")}, nullptr, &m_lastError);
+        reloadIndex();
+        return ok;
+    }
     git_object *raw = nullptr;
     if (!check(git_revparse_single(&raw, m_repo, "HEAD^{commit}"), "HEAD"))
         return false;
