@@ -11,7 +11,8 @@ rem    3. Busca Qt 6 (variable QT_DIR, C:\Qt\6.x\msvc2022_64 o .deps\Qt);
 
 rem       si no lo encuentra, lo descarga con aqtinstall en .deps\Qt
 rem    4. Configura y compila con CMake + Ninja en build\windows
-rem    5. Copia las DLL de Qt junto al ejecutable (windeployqt, incluye Qt6Network)
+rem    5. Copia las DLL de Qt junto al ejecutable (windeployqt: Qt6Network, Multimedia
+rem       con FFmpeg, PDF y los plugins de imagen)
 rem    6. Instala Claude Code si falta (la CLI que usa el panel Chat; se salta
 rem       con --no-claude)
 rem
@@ -157,7 +158,7 @@ if not defined QTDIR_FOUND (
         echo        y vuelve a ejecutar:  set QT_DIR=C:\Qt\6.x.x\msvc2022_64  ^&^&  build.bat
         goto :fail
     )
-    "%DEPS%\aqt.exe" install-qt windows desktop %QT_VERSION% %QT_ARCH% --outputdir "%DEPS%\Qt"
+    "%DEPS%\aqt.exe" install-qt windows desktop %QT_VERSION% %QT_ARCH% --outputdir "%DEPS%\Qt" -m qtmultimedia qtimageformats qtpdf
     if exist "%DEPS%\Qt\%QT_VERSION%\%QT_SUBDIR%\bin\qmake.exe" set "QTDIR_FOUND=%DEPS%\Qt\%QT_VERSION%\%QT_SUBDIR%"
 )
 if not defined QTDIR_FOUND (
@@ -165,6 +166,31 @@ if not defined QTDIR_FOUND (
     goto :fail
 )
 echo       %QTDIR_FOUND%
+
+rem Modulos de los visores: Qt Multimedia (video y audio), Qt PDF y Qt Image Formats
+rem (webp, tiff, tga, icns...). Con el Qt de .deps se descargan los que falten; con otro
+rem Qt solo se avisa. Si faltan, BatCode se compila igual, sin esos visores.
+set "QT_MISSING="
+if not exist "%QTDIR_FOUND%\lib\cmake\Qt6Multimedia" set "QT_MISSING=!QT_MISSING! qtmultimedia"
+if not exist "%QTDIR_FOUND%\lib\cmake\Qt6Pdf" set "QT_MISSING=!QT_MISSING! qtpdf"
+if not exist "%QTDIR_FOUND%\plugins\imageformats\qwebp.dll" set "QT_MISSING=!QT_MISSING! qtimageformats"
+if not defined QT_MISSING goto :qt_modules_done
+if /i not "%QTDIR_FOUND%"=="%DEPS%\Qt\%QT_VERSION%\%QT_SUBDIR%" (
+    echo       AVISO: a este Qt le faltan modulos para los visores:!QT_MISSING!
+    echo              Anadelos con el Maintenance Tool de Qt ^(Qt Multimedia, Qt PDF, Qt Image Formats^)
+    echo              o compila sin ellos ^(esos visores mostraran un aviso^).
+    goto :qt_modules_done
+)
+echo       Descargando modulos de Qt para los visores:!QT_MISSING! ^(solo la primera vez^)...
+if not exist "%DEPS%\aqt.exe" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; try { Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/miurahr/aqtinstall/releases/latest/download/aqt.exe' -OutFile '%DEPS%\aqt.exe' } catch { Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/miurahr/aqtinstall/releases/download/Continuous/aqt.exe' -OutFile '%DEPS%\aqt.exe' }"
+)
+if exist "%DEPS%\aqt.exe" (
+    "%DEPS%\aqt.exe" install-qt windows desktop %QT_VERSION% %QT_ARCH% --outputdir "%DEPS%\Qt" --noarchives -m!QT_MISSING!
+)
+if not exist "%QTDIR_FOUND%\lib\cmake\Qt6Multimedia" echo       AVISO: sin Qt Multimedia; el visor de video y audio no estara disponible.
+if not exist "%QTDIR_FOUND%\lib\cmake\Qt6Pdf" echo       AVISO: sin Qt PDF; el visor de PDF no estara disponible.
+:qt_modules_done
 
 rem ---------------------------------------------------------------------------
 rem 4) CMake: configurar y compilar

@@ -4,7 +4,8 @@
 #include "DiffHighlighter.h"
 #include "FindBar.h"
 #include "LanguageDefinitions.h"
-#include "ModelViewer.h"
+#include "FileViewer.h"
+#include "ImageViewer.h"
 #include "SyntaxHighlighter.h"
 #include "Theme.h"
 
@@ -373,6 +374,8 @@ EditorTab::PreviewKind EditorTab::previewKind() const
 {
     if (m_kind != Kind::File)
         return PreviewKind::None;
+    if (QFileInfo(m_path).suffix().compare(QLatin1String("svg"), Qt::CaseInsensitive) == 0)
+        return PreviewKind::Svg;
     const QString name = languageName();
     if (name == QLatin1String("JSON"))
         return PreviewKind::Json;
@@ -409,6 +412,10 @@ void EditorTab::updatePreviewButton()
         m_previewButton->setText(m_previewing ? tr("Código") : tr("Vista previa"));
         m_previewButton->setToolTip(m_previewing ? tr("Volver al texto Markdown")
                                                  : tr("Ver el Markdown renderizado"));
+    } else if (kind == PreviewKind::Svg) {
+        m_previewButton->setText(m_previewing ? tr("Código") : tr("Imagen"));
+        m_previewButton->setToolTip(m_previewing ? tr("Volver al código SVG")
+                                                 : tr("Ver el SVG como imagen (se actualiza al editar)"));
     } else if (kind == PreviewKind::Csv) {
         m_previewButton->setText(m_previewing ? tr("Original") : tr("Tabla"));
         m_previewButton->setToolTip(m_previewing ? tr("Volver al archivo tal como está")
@@ -434,6 +441,8 @@ void EditorTab::positionPreviewButton()
         viewport = m_markdownView->viewport();
     else if (m_previewing && kind == PreviewKind::Csv && m_csvView)
         viewport = m_csvView->viewport();
+    else if (m_previewing && kind == PreviewKind::Svg && m_svgView)
+        viewport = m_svgView;
     const QPoint topRight = viewport->mapTo(this, viewport->rect().topRight());
     m_previewButton->move(topRight.x() - m_previewButton->width() - 10, topRight.y() + 8);
     m_previewButton->raise();
@@ -540,6 +549,9 @@ void EditorTab::setPreviewing(bool previewing)
         m_pages->addWidget(m_markdownView);
     } else if (previewing && kind == PreviewKind::Csv && !m_csvView) {
         createCsvView();
+    } else if (previewing && kind == PreviewKind::Svg && !m_svgView) {
+        m_svgView = new ImageViewer(m_pages);
+        m_pages->addWidget(m_svgView);
     }
     if (previewing) {
         if (formatted) {
@@ -551,7 +563,8 @@ void EditorTab::setPreviewing(bool previewing)
         refreshPreview();
         QWidget *view = formatted                     ? static_cast<QWidget *>(m_formattedView)
                         : kind == PreviewKind::Csv ? static_cast<QWidget *>(m_csvView)
-                                                   : m_markdownView;
+                        : kind == PreviewKind::Svg ? static_cast<QWidget *>(m_svgView)
+                                                   : static_cast<QWidget *>(m_markdownView);
         m_pages->setCurrentWidget(view);
         view->setFocus();
     } else {
@@ -591,6 +604,8 @@ void EditorTab::refreshPreview()
         const int scroll = m_formattedView->verticalScrollBar()->value();
         m_formattedView->setPlainText(shown);
         m_formattedView->verticalScrollBar()->setValue(scroll);
+    } else if (kind == PreviewKind::Svg && m_svgView) {
+        m_svgView->loadData(text.toUtf8(), QStringLiteral("svg"), displayName(), nullptr);
     } else if (kind == PreviewKind::Csv && m_csvView) {
         const QString separator = csvSeparator();
         const int vScroll = m_csvView->verticalScrollBar()->value();
@@ -757,30 +772,42 @@ void EditorTab::rememberDisk(const QByteArray &bytes)
     m_diskModified = info.lastModified();
 }
 
-bool EditorTab::isModelFile(const QString &path)
+bool EditorTab::isViewerFile(const QString &path)
 {
-    return QFileInfo(path).suffix().compare(QLatin1String("fbx"), Qt::CaseInsensitive) == 0;
+    return FileViewer::kindFor(path) != FileViewer::Kind::None;
+}
+
+// Visores: el archivo puede pesar gigas (vídeo), así que no se lee entero para la huella;
+// basta con el tamaño y la fecha
+void EditorTab::rememberViewerDisk()
+{
+    const QFileInfo info(m_path);
+    m_diskHash = QByteArrayLiteral("viewer");
+    m_diskSize = info.size();
+    m_diskModified = info.lastModified();
 }
 
 bool EditorTab::load(const QString &path, QString *error)
 {
-    if (m_kind == Kind::File && isModelFile(path)) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) {
+    const FileViewer::Kind viewerKind = m_kind == Kind::File ? FileViewer::kindFor(path) : FileViewer::Kind::None;
+    if (viewerKind != FileViewer::Kind::None) {
+        const QFileInfo info(path);
+        if (!info.isFile() || !info.isReadable()) {
             if (error)
-                *error = file.errorString();
+                *error = info.exists() ? tr("No se puede leer el archivo") : tr("El archivo no existe");
             return false;
         }
-        m_path = QFileInfo(path).absoluteFilePath();
-        if (!m_modelView) {
-            m_modelView = new ModelViewer(m_pages);
-            m_pages->addWidget(m_modelView);
+        m_path = info.absoluteFilePath();
+        if (!m_viewer) {
+            m_viewer = FileViewer::create(viewerKind, m_pages);
+            m_pages->addWidget(m_viewer);
             m_editor->setReadOnly(true);
-            setFocusProxy(m_modelView);
+            setFocusProxy(m_viewer);
+            connect(m_viewer, &FileViewer::summaryChanged, this, &EditorTab::viewerStatusChanged);
         }
-        m_modelView->loadFile(m_path, nullptr);   // los errores se muestran dentro del visor
-        m_pages->setCurrentWidget(m_modelView);
-        rememberDisk(file.readAll());
+        m_viewer->load(m_path, nullptr);   // los errores se muestran dentro del visor
+        m_pages->setCurrentWidget(m_viewer);
+        rememberViewerDisk();
         Q_EMIT titleChanged();
         return true;
     }
@@ -811,6 +838,8 @@ EditorTab::DiskState EditorTab::diskState() const
         return DiskState::Missing;
     if (info.size() == m_diskSize && info.lastModified() == m_diskModified)
         return DiskState::Unchanged;
+    if (m_viewer)
+        return DiskState::Changed;   // visores: sin hash (archivos enormes)
     QFile file(m_path);
     if (!file.open(QIODevice::ReadOnly))
         return DiskState::Unchanged;   // sin permiso o bloqueado: se reintenta en el siguiente aviso
@@ -820,8 +849,11 @@ EditorTab::DiskState EditorTab::diskState() const
 
 bool EditorTab::reloadFromDisk(QString *error)
 {
-    if (m_modelView)
-        return load(m_path, error);
+    if (m_viewer) {
+        m_viewer->load(m_path, nullptr);
+        rememberViewerDisk();
+        return true;
+    }
 
     QString text;
     QByteArray bytes;
@@ -860,7 +892,7 @@ bool EditorTab::reloadFromDisk(QString *error)
 
 bool EditorTab::save(QString *error)
 {
-    if (m_modelView)
+    if (m_viewer)
         return true;   // el visor no modifica el archivo
     if (m_path.isEmpty()) {
         if (error)
@@ -892,8 +924,8 @@ bool EditorTab::save(QString *error)
 
 bool EditorTab::saveAs(const QString &path, QString *error)
 {
-    if (m_modelView) {
-        // Guardar como = copiar el modelo tal cual
+    if (m_viewer) {
+        // Guardar como = copiar el archivo tal cual
         if (QFileInfo(path).absoluteFilePath() == m_path)
             return true;
         QFile::remove(path);

@@ -10,8 +10,9 @@ struct FoldSyntax;
 
 class CodeEditor;
 class CsvModel;
+class FileViewer;
 class FindBar;
-class ModelViewer;
+class ImageViewer;
 class QComboBox;
 class QFrame;
 class QLineEdit;
@@ -43,9 +44,11 @@ public:
     QString filePath() const { return m_path; }
     void setFilePath(const QString &path);   // el archivo se renombró/movió fuera del editor
     bool isUntitled() const { return m_path.isEmpty(); }
-    // Modelos 3D (.fbx): se muestran en un visor en lugar del editor de texto
-    static bool isModelFile(const QString &path);
-    bool isModelView() const { return m_modelView != nullptr; }
+    // Imágenes, vídeo, audio, PDF y modelos 3D: se muestran en un visor de solo lectura
+    // en lugar del editor de texto (el archivo nunca se modifica)
+    static bool isViewerFile(const QString &path);
+    bool isViewer() const { return m_viewer != nullptr; }
+    FileViewer *viewer() const { return m_viewer; }
     bool isModified() const;
 
     // Cambios hechos fuera del editor
@@ -77,6 +80,7 @@ public:
 
 Q_SIGNALS:
     void titleChanged();
+    void viewerStatusChanged();   // el visor cambió el texto de la barra de estado
     void locationActivated(const FindInFiles::Location &location);  // doble clic / Enter en un resultado
 
 protected:
@@ -84,7 +88,8 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    enum class PreviewKind { None, Json, Markdown, Xml, Csv };
+    enum class PreviewKind { None, Json, Markdown, Xml, Csv, Svg };
+    void rememberViewerDisk();
     PreviewKind previewKind() const;
     void updatePreviewButton();
     void positionPreviewButton();
@@ -111,7 +116,8 @@ private:
     SyntaxHighlighter *m_formattedHighlighter = nullptr;
     QTextBrowser *m_markdownView = nullptr;
     QTableView *m_csvView = nullptr;
-    ModelViewer *m_modelView = nullptr;
+    FileViewer *m_viewer = nullptr;
+    ImageViewer *m_svgView = nullptr;        // vista previa de los SVG
     CsvModel *m_csvModel = nullptr;
     QFrame *m_csvOptions = nullptr;          // selector del separador, junto al botón
     QComboBox *m_csvSeparator = nullptr;

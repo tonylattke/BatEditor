@@ -7,6 +7,7 @@
 
 #include "CodeEditor.h"
 #include "EditorTab.h"
+#include "FileViewer.h"
 #include "FindBar.h"
 #include "FindInFilesPanel.h"
 #include "GitWorkspace.h"
@@ -892,12 +893,18 @@ void MainWindow::createMenus()
     QMenu *find = menuBar()->addMenu(tr("&Buscar"));
     addMenuAction(find, tr("Buscar…"), QKeySequence::Find, this, [this] {
         if (EditorTab *t = currentTab()) {
+            if (t->isViewer()) {   // visores: solo el PDF tiene búsqueda propia
+                t->viewer()->focusFind();
+                return;
+            }
             t->setPreviewing(false);   // se busca en el texto del archivo
             t->findBar()->showFind(false);
         }
     });
     addMenuAction(find, tr("Reemplazar…"), QKeySequence(Qt::CTRL | Qt::Key_H), this, [this] {
         if (EditorTab *t = currentTab()) {
+            if (t->isViewer())
+                return;   // los visores son de solo lectura
             t->setPreviewing(false);
             t->findBar()->showFind(true);
         }
@@ -1210,6 +1217,10 @@ void MainWindow::attachTab(EditorTab *tab)
         if (tab == currentTab())
             updateStatus();
     });
+    connect(tab, &EditorTab::viewerStatusChanged, this, [this, tab] {
+        if (tab == currentTab())
+            updateStatus();
+    });
 }
 
 MainWindow *MainWindow::createDetachedWindow(const QPoint &globalPos, bool placeAtCursor)
@@ -1387,6 +1398,13 @@ void MainWindow::updateStatus()
         m_languageButton->hide();
         return;
     }
+    if (EditorTab *viewerTab = currentTab(); viewerTab && viewerTab->isViewer()) {
+        // Visores: dimensiones, duración, páginas… en lugar de línea y columna
+        m_positionLabel->setText(viewerTab->viewer()->summary());
+        m_indentLabel->clear();
+        m_languageButton->hide();
+        return;
+    }
     const QTextCursor c = e->textCursor();
     QString pos = tr("Línea %1, Columna %2").arg(c.blockNumber() + 1).arg(c.positionInBlock() + 1);
     if (e->cursorCount() > 1) {
@@ -1441,7 +1459,10 @@ bool MainWindow::openFile(const QString &path)
         EditorTab *t = tabAt(i);
         if (t && t->filePath() == absolute) {
             m_tabs->setCurrentIndex(i);
-            t->editor()->setFocus();
+            if (t->isViewer())
+                t->setFocus();
+            else
+                t->editor()->setFocus();
             return true;
         }
     }
@@ -1464,7 +1485,10 @@ bool MainWindow::openFile(const QString &path)
     updateTabTitle(tab);
     updateWindowTitle();
     updateStatus();
-    tab->editor()->setFocus();
+    if (tab->isViewer())
+        tab->setFocus();   // el foco va al visor (teclas de zoom, reproducción…)
+    else
+        tab->editor()->setFocus();
     return true;
 }
 

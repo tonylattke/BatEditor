@@ -148,6 +148,28 @@ archivos abiertos.
 - `Ctrl+P`: ir a archivo con búsqueda difusa. `Ctrl+G`: ir a línea.
 - Barra de estado con línea y columna, número de cursores, sangría y lenguaje.
 - Respeta los finales de línea CRLF/LF de cada archivo y guarda de forma atómica.
+- **Visores de solo lectura** para lo que no es texto (el archivo nunca se modifica; si cambia
+  en disco, se recarga). Se eligen por la extensión o, sin extensión, por el contenido:
+  - **Imágenes**: png, jpg, bmp, gif y webp (animados), ico/cur y tiff (varias imágenes), tga,
+    icns, ppm/pgm/pbm, xpm, svgz y lo que añadan los plugins de Qt. Con lectores propios:
+    **DDS** (BC1–BC5, BC7 y sin comprimir; BC6H no), **TGA** (también RLE y con paleta),
+    **HDR** (Radiance), **EXR** (sin comprimir, RLE, ZIP y ZIPS; PIZ/B44/DWA no) y **PSD/PSB**
+    (la imagen compuesta). Ajustar (`F`), 100 % (`1`), zoom con la rueda hacia el cursor,
+    arrastrar para desplazar, doble clic para alternar, cuadros para la transparencia,
+    píxeles nítidos al ampliar (con rejilla desde 1600 %), color del píxel bajo el cursor.
+    Los **SVG** se abren como texto con un botón «Imagen» que muestra la vista previa
+    (se actualiza al editar).
+  - **Vídeo** (mp4, mkv, webm, mov, avi, wmv…) y **audio** (mp3, m4a, wav, opus, ogg, flac,
+    wma, aiff…): reproducir/pausa, avance, velocidad, repetir, volumen y pantalla completa
+    (`F`, doble clic). En audio, carátula, título/artista/álbum y **forma de onda** en la
+    que se puede hacer clic. Teclas: `Espacio`, `←`/`→` (5 s), `↑`/`↓` (volumen), `M`, `L`.
+    Sigue sonando al cambiar de pestaña y se detiene al cerrarla; solo suena uno a la vez.
+    Necesita Qt Multimedia (`.ts` no se trata como vídeo: es TypeScript).
+  - **PDF**: páginas seguidas, ir a página, zoom (ajustar al ancho, página completa,
+    `Ctrl`+rueda), buscar con `Ctrl+F` (`Enter`/`Shift+Enter`), copiar el texto de la página o
+    de todo el documento y PDF con contraseña. Necesita Qt PDF.
+  - `build.bat` descarga Qt Multimedia, Qt PDF y Qt Image Formats la primera vez; si faltan,
+    BatCode compila igual y esos visores lo explican.
 - **Visor de modelos FBX**: al abrir un `.fbx` (binario 7.x o ASCII) se muestra el modelo en 3D
   en lugar del texto, encuadrado al abrirlo. La cámara se maneja como el viewport de
   **Unreal Engine**: botón derecho + arrastrar para mirar, botón derecho + `W` `A` `S` `D`
@@ -483,6 +505,11 @@ src/
   BatCodeMcpServer.*       Servidor MCP local (HTTP + token) con las herramientas del editor
   EditorTab.*              Pestaña = archivo + barra de búsqueda; carga y guardado
   FbxLoader.*              Lector de FBX (binario y ASCII) → triángulos con normales
+  FileViewer.*             Marco de los visores de solo lectura y elección por tipo de archivo
+  ImageViewer.*            Visor de imágenes (zoom, animación, varias imágenes, SVG)
+  ImageDecoders.*          Lectores propios: DDS (BC1–BC5, BC7), TGA, HDR, EXR y PSD
+  MediaViewer.*            Reproductor de vídeo y audio con forma de onda (Qt Multimedia)
+  PdfViewer.*              Visor de PDF con búsqueda (Qt PDF)
   ModelViewer.*            Visor 3D (OpenGL) con cámara orbital para los .fbx
   CodeEditor.*             Editor: números de línea, cursores múltiples, sangría, búsqueda
   Minimap.*                Minimapa del editor (vista en miniatura y navegación)

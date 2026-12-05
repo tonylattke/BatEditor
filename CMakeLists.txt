@@ -16,6 +16,11 @@ endif()
 
 # --- Qt 6 -------------------------------------------------------------------
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network OpenGL OpenGLWidgets)
+# Módulos opcionales de los visores: sin ellos BatCode compila igual y el visor lo explica
+#   Svg                        → SVG vectorial (si falta, se usa el plugin de imagen)
+#   Multimedia + Widgets       → vídeo y audio
+#   Pdf + PdfWidgets (≥ 6.4)   → PDF
+find_package(Qt6 QUIET OPTIONAL_COMPONENTS Svg Multimedia MultimediaWidgets Pdf PdfWidgets)
 
 # --- libgit2 ----------------------------------------------------------------
 # 1) vcpkg (Windows/Linux)  2) pkg-config (Linux)  3) búsqueda manual
@@ -79,6 +84,9 @@ set(BATCODE_SOURCES
     src/SingleInstance.h       src/SingleInstance.cpp
     src/ShellIntegration.h     src/ShellIntegration.cpp
     src/FbxLoader.h            src/FbxLoader.cpp
+    src/ImageDecoders.h        src/ImageDecoders.cpp
+    src/FileViewer.h           src/FileViewer.cpp
+    src/ImageViewer.h          src/ImageViewer.cpp
     src/ModelViewer.h          src/ModelViewer.cpp
     src/EditorTab.h            src/EditorTab.cpp
     src/FindBar.h              src/FindBar.cpp
@@ -122,6 +130,29 @@ target_compile_definitions(BatCode PRIVATE
 target_link_libraries(BatCode PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets
     ${BATCODE_GIT_TARGET})
+
+if(TARGET Qt6::Svg)
+    target_link_libraries(BatCode PRIVATE Qt6::Svg)
+    target_compile_definitions(BatCode PRIVATE BATCODE_HAS_SVG)
+endif()
+
+if(TARGET Qt6::Multimedia AND TARGET Qt6::MultimediaWidgets)
+    target_sources(BatCode PRIVATE src/MediaViewer.h src/MediaViewer.cpp)
+    target_link_libraries(BatCode PRIVATE Qt6::Multimedia Qt6::MultimediaWidgets)
+    target_compile_definitions(BatCode PRIVATE BATCODE_HAS_MULTIMEDIA)
+    message(STATUS "Visor de vídeo y audio: sí (Qt Multimedia)")
+else()
+    message(STATUS "Visor de vídeo y audio: no (falta Qt Multimedia)")
+endif()
+
+if(TARGET Qt6::Pdf AND TARGET Qt6::PdfWidgets AND Qt6Pdf_VERSION VERSION_GREATER_EQUAL 6.4)
+    target_sources(BatCode PRIVATE src/PdfViewer.h src/PdfViewer.cpp)
+    target_link_libraries(BatCode PRIVATE Qt6::Pdf Qt6::PdfWidgets)
+    target_compile_definitions(BatCode PRIVATE BATCODE_HAS_PDF)
+    message(STATUS "Visor de PDF: sí (Qt PDF)")
+else()
+    message(STATUS "Visor de PDF: no (falta Qt PDF 6.4 o posterior)")
+endif()
 
 if(MSVC)
     target_compile_options(BatCode PRIVATE /W4 /utf-8 /permissive-)

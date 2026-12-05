@@ -111,6 +111,33 @@ if ((${#missing[@]})); then
         exit 1
     fi
 fi
+
+# Módulos opcionales de los visores (vídeo/audio, PDF, SVG y más formatos de imagen).
+# Los nombres cambian entre distribuciones y versiones: se prueba cada uno y se omite si no existe.
+if ((INSTALL_DEPS)); then
+    optional=()
+    inst=()
+    if have apt-get; then
+        optional=(qt6-multimedia-dev qt6-image-formats-plugins qt6-svg-dev libqt6svg6-dev qt6-pdf-dev
+                  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav)
+        inst=(sudo apt-get install -y)
+    elif have dnf; then
+        optional=(qt6-qtmultimedia-devel qt6-qtimageformats qt6-qtsvg-devel qt6-qtpdf-devel)
+        inst=(sudo dnf install -y)
+    elif have pacman; then
+        optional=(qt6-multimedia qt6-imageformats qt6-svg qt6-webengine)
+        inst=(sudo pacman -S --needed --noconfirm)
+    elif have zypper; then
+        optional=(qt6-multimedia-devel qt6-imageformats qt6-svg-devel qt6-pdf-devel)
+        inst=(sudo zypper install -y)
+    fi
+    if ((${#optional[@]})); then
+        bold "Instalando los módulos opcionales de los visores..."
+        for p in "${optional[@]}"; do
+            if "${inst[@]}" "$p" >/dev/null 2>&1; then echo "      $p"; else echo "      $p: no disponible"; fi
+        done
+    fi
+fi
 echo "      CMake $(cmake --version | head -n1 | awk '{print $3}')"
 
 # -----------------------------------------------------------------------------
