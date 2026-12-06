@@ -4203,9 +4203,21 @@ void RepositoryView::groupFileList()
     applyFolderCollapse();
 }
 
-// Oculta lo que hay dentro de las carpetas plegadas
+// Oculta lo que hay dentro de las carpetas plegadas. Solo cuentan las carpetas que tienen fila
+// ahora mismo: al cambiar los archivos, las carpetas se compactan de otra forma ("Content" pasa a
+// ser "Content/Sounds/Combat") y una carpeta plegada que ya no existe escondía todo sin dejar
+// ninguna fila para volver a desplegarlo.
 void RepositoryView::applyFolderCollapse()
 {
+    QStringList activeKeys;
+    for (int i = 0; i < m_files->count(); ++i) {
+        QListWidgetItem *item = m_files->item(i);
+        if (item->data(KindRole).toString() != QLatin1String("folder"))
+            continue;
+        const QString key = folderKey(item->data(SectionRole).toString(), item->data(IdRole).toString());
+        if (m_collapsedFolders.contains(key))
+            activeKeys << key;
+    }
     for (int i = 0; i < m_files->count(); ++i) {
         QListWidgetItem *item = m_files->item(i);
         const bool isFolder = item->data(KindRole).toString() == QLatin1String("folder");
@@ -4216,7 +4228,7 @@ void RepositoryView::applyFolderCollapse()
         }
         const QString section = item->data(SectionRole).toString();
         bool hidden = false;
-        for (const QString &key : std::as_const(m_collapsedFolders)) {
+        for (const QString &key : std::as_const(activeKeys)) {
             const QString prefix = section + QLatin1Char('|');
             if (!key.startsWith(prefix))
                 continue;
