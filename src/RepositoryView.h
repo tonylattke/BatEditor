@@ -53,7 +53,8 @@ public:
     void appendLog(const QString &text);
 
 public Q_SLOTS:
-    void reload();
+    void reload();            // cambios actuales; ramas e historial solo si cambiaron las refs
+    void forceFullReload();   // todo (F5, botón Actualizar)
     void pull();               // usa la opción de pull elegida por última vez
     void push();
     void fetch();
@@ -135,6 +136,7 @@ private:
     void finishCommand(bool ok);
     void pushSetUpstream(const QString &branch);   // git push --set-upstream <origin> <rama>
     void runGitChain(QList<QStringList> commands);
+    void optimizeRepository();
     // Qué hacer con los submódulos después de cambiar de rama
     enum class SubmoduleSwitch {
         None,            // no tocarlos (sin submódulos, o rama nueva desde la actual)
@@ -159,7 +161,9 @@ private:
     // Recarga sola cuando git cambia el repositorio desde fuera (terminal, otro editor…)
     void watchRepository();
     void onRepositoryChanged();
-    QString repositoryStateKey(const QList<GitRepository::FileChange> &staged) const;
+    QString repositoryStateKey() const;
+    QString refsStateKey() const;
+    void updateWorkingItem();
     void loadWorkingChanges();   // rellena m_stagedChanges y m_unstagedChanges
     void reloadLocations();
     // Calcula en segundo plano la rama y los cambios de cada submódulo y worktree
@@ -173,7 +177,7 @@ private:
     QString hiddenRefsSettingsKey() const;
     void loadHiddenRefs();
     void saveHiddenRefs() const;
-    void reloadCommits();
+    void reloadCommits(bool refreshDetail = true);
     void showSelection();
     void showWorkingDirectory();
     void showCommit(const QString &commitId);
@@ -206,6 +210,19 @@ private:
     void doCommit();
 
     GitRepository m_repo;
+    // Carga en segundo plano: un GitRepository propio (con sus cachés calientes) en el hilo
+    std::shared_ptr<GitRepository> m_loaderRepo = std::make_shared<GitRepository>();
+    bool m_loading = false;          // hay una carga en curso
+    bool m_reloadAgain = false;      // se pidió otra mientras tanto
+    int m_commitLimit = 200;         // commits cargados en el historial (crece al hacer scroll)
+    bool m_historyComplete = false;  // ya están todos
+    bool m_loadingMoreCommits = false;
+    QString m_workingContentKey;     // lo último que se dibujó en "cambios actuales"
+    void startLoad();
+    void finishLoad(QList<GitRepository::FileChange> staged, QList<GitRepository::FileChange> unstaged);
+    QString workingContentKey() const;
+    QString indexStamp() const;   // fecha y tamaño de .git/index
+    QString m_indexStamp;         // el de después de la última carga
 
     QWidget *m_sidebar = nullptr;
     QLabel *m_branchLabel = nullptr;
@@ -234,10 +251,13 @@ private:
     QFileSystemWatcher *m_gitWatcher = nullptr;
     QTimer *m_gitWatchTimer = nullptr;
     QString m_stateKey;                  // HEAD, ramas y preparados de la última recarga
+    QString m_refsKey;                   // ramas, etiquetas y stashes con los que se cargó el historial
+    bool m_fullReloadNeeded = true;
     QList<GitRepository::FileChange> m_stagedChanges;     // de la última recarga
     QList<GitRepository::FileChange> m_unstagedChanges;   // incluye los sin seguimiento ('?')
     QHash<QString, QPointer<LazyFileSlot>> m_fileSlots;   // clave de archivo -> su hueco en el detalle
     QList<QPointer<LazyFileSlot>> m_lazySlots;            // huecos aún sin diff
+    QHash<QString, QPointer<FileDiffWidget>> m_reusableDiffs;   // diffs de la vista anterior, para reutilizar
     bool m_materializeQueued = false;
     QSet<QString> m_collapsedSections;   // ids de las secciones plegadas
     bool m_groupByFolder = true;         // pestaña Archivos agrupada por carpetas

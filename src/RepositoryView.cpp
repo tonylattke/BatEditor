@@ -1,5 +1,7 @@
 #include "RepositoryView.h"
 
+#include "Profile.h"
+
 #include "CommitGraph.h"
 #include "FileDiffWidget.h"
 #include "GitCommandPalette.h"
@@ -74,7 +76,8 @@
 
 namespace {
 
-constexpr int kMaxCommits = 1000;
+constexpr int kFirstCommits = 200;   // el historial se carga por partes: estos al principio
+constexpr int kMoreCommits = 500;    // y estos más cada vez que se llega al final
 
 enum Roles {
     KindRole = Qt::UserRole + 1, // 0 = cambios actuales, 1 = commit
@@ -581,7 +584,7 @@ void RepositoryView::buildUi()
     auto *refresh = new QToolButton(this);
     refresh->setText(QStringLiteral("⟳"));
     refresh->setToolTip(tr("Actualizar (F5)"));
-    connect(refresh, &QToolButton::clicked, this, &RepositoryView::reload);
+    connect(refresh, &QToolButton::clicked, this, &RepositoryView::forceFullReload);
 
     auto *toolbar = new QWidget(this);
     toolbar->setAutoFillBackground(true);
@@ -658,14 +661,28 @@ void RepositoryView::buildUi()
     m_commits->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_commits->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_commits, &QListWidget::customContextMenuRequested, this, &RepositoryView::showCommitMenu);
+    // Al acercarse al final del historial se cargan más commits (sin mover la vista)
+    connect(m_commits->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        QScrollBar *bar = m_commits->verticalScrollBar();
+        if (m_historyComplete || m_loadingMoreCommits || bar->maximum() == 0 || value < bar->maximum() - 3 * 30)
+            return;
+        m_loadingMoreCommits = true;
+        QTimer::singleShot(0, this, [this] {
+            const int scroll = m_commits->verticalScrollBar()->value();
+            m_commitLimit += kMoreCommits;
+            reloadCommits(false);   // el detalle (cambios o commit) no cambia
+            m_commits->verticalScrollBar()->setValue(scroll);
+            m_loadingMoreCommits = false;
+        });
+    });
     connect(m_commits, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
         if (!item)
             return;
         m_workingSelected = item->data(KindRole).toInt() == 0;
         m_selectedCommit = item->data(IdRole).toString();
-        if (m_workingSelected)
-            loadWorkingChanges();   // pudieron cambiar mientras se veía un commit
         showSelection();
+        if (m_workingSelected)
+            reload();   // pudieron cambiar mientras se veía un commit (en segundo plano)
     });
 
     m_groupByFolder = QSettings().value(QStringLiteral("git/groupFilesByFolder"), true).toBool();
@@ -893,9 +910,8 @@ void RepositoryView::watchRepository()
         m_gitWatcher->addPaths(add);
 }
 
-QString RepositoryView::repositoryStateKey(const QList<GitRepository::FileChange> &staged) const
+QString RepositoryView::refsStateKey() const
 {
-    // Sin la fecha del índice: otros programas (git status) lo reescriben sin cambiar nada
     QStringList parts{m_repo.branchName(), m_repo.headCommitId()};
     const QHash<QString, QStringList> labels = m_repo.refLabels();
     QStringList refs;
@@ -903,8 +919,27 @@ QString RepositoryView::repositoryStateKey(const QList<GitRepository::FileChange
         refs << it.key() + QLatin1Char('=') + QStringList(it.value()).join(QLatin1Char(','));
     refs.sort();
     parts << refs.join(QLatin1Char(';'));
-    for (const auto &f : staged)
-        parts << QString(f.code) + f.oldPath + QLatin1Char('>') + f.path;
+    QStringList hidden(m_hiddenRefs.cbegin(), m_hiddenRefs.cend());
+    hidden.sort();
+    parts << hidden.join(QLatin1Char(','));
+    // Los stashes no tienen etiqueta en el historial: su lista se mira en el reflog
+    const QFileInfo stash(QDir(m_repo.gitDir()).filePath(QStringLiteral("logs/refs/stash")));
+    parts << QString::number(stash.exists() ? stash.size() : -1);
+    return parts.join(QLatin1Char('\n'));
+}
+
+QString RepositoryView::repositoryStateKey() const
+{
+    // Sin la fecha del índice: git status lo reescribe (guarda fechas) sin cambiar nada.
+    // La firma de lo preparado no lee el disco ni genera parches.
+    QStringList parts{m_repo.branchName(), m_repo.headCommitId()};
+    const QHash<QString, QStringList> labels = m_repo.refLabels();
+    QStringList refs;
+    for (auto it = labels.cbegin(); it != labels.cend(); ++it)
+        refs << it.key() + QLatin1Char('=') + QStringList(it.value()).join(QLatin1Char(','));
+    refs.sort();
+    parts << refs.join(QLatin1Char(';'));
+    parts << m_repo.stagedSignature();
     return parts.join(QLatin1Char('\n'));
 }
 
@@ -926,8 +961,23 @@ void RepositoryView::onRepositoryChanged()
         m_gitWatchTimer->start();
         return;
     }
-    if (repositoryStateKey(m_repo.workingChanges(true)) != m_stateKey)
-        reload();
+    // El propio "git status" de la carga reescribe .git/index (guarda fechas): si el índice y
+    // las refs siguen como al terminar la última carga, el aviso era nuestro y no se recarga
+    // (si no, cada carga provocaba otra, una vez por segundo, sin fin)
+    if (m_loading) {   // se decide cuando termine la carga en curso
+        m_gitWatchTimer->start();
+        return;
+    }
+    if (indexStamp() == m_indexStamp && refsStateKey() == m_refsKey)
+        return;
+    // En segundo plano; si al final no cambió nada, no se redibuja
+    reload();
+}
+
+QString RepositoryView::indexStamp() const
+{
+    const QFileInfo index(QDir(m_repo.gitDir()).filePath(QStringLiteral("index")));
+    return QStringLiteral("%1:%2").arg(index.lastModified().toMSecsSinceEpoch()).arg(index.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -943,14 +993,109 @@ void RepositoryView::reload()
         return;
     }
     m_reloadPending = false;
-    m_branchLabel->setText(QStringLiteral("⎇  ") + m_repo.branchName());
     m_branchLabel->setToolTip(m_repo.workdir());
-    loadWorkingChanges();
-    m_stateKey = repositoryStateKey(m_stagedChanges);
+    if (isBusy())
+        return;   // pull, merge… en curso: al terminar ya se recarga (y así no se pisan el índice)
+    if (m_loading) {
+        m_reloadAgain = true;   // al terminar la actual se lanza otra
+        return;
+    }
+    startLoad();
+}
+
+// El estado (git status + parches) se calcula en otro hilo: la ventana sigue respondiendo
+void RepositoryView::startLoad()
+{
+    m_loading = true;
+    m_branchLabel->setText(QStringLiteral("⎇  %1   ·   %2").arg(m_repo.branchName(), tr("actualizando…")));
+    const std::shared_ptr<GitRepository> repo = m_loaderRepo;
+    const QString path = m_repo.workdir();
+    const QPointer<RepositoryView> self(this);
+    QThreadPool::globalInstance()->start([repo, path, self] {
+        BATCODE_PROFILE("vista.carga_en_segundo_plano", path);
+        auto staged = std::make_shared<QList<GitRepository::FileChange>>();
+        auto unstaged = std::make_shared<QList<GitRepository::FileChange>>();
+        if (repo->isOpen() || repo->open(path))
+            repo->loadWorkingState(staged.get(), unstaged.get());
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, staged, unstaged] {
+            if (self)
+                self->finishLoad(std::move(*staged), std::move(*unstaged));
+        }, Qt::QueuedConnection);
+    });
+}
+
+QString RepositoryView::workingContentKey() const
+{
+    QStringList parts;
+    parts.reserve(m_stagedChanges.size() + m_unstagedChanges.size() + 1);
+    auto add = [&parts](const QList<GitRepository::FileChange> &list, QChar section) {
+        for (const auto &f : list)
+            parts << QStringLiteral("%1%2%3>%4:%5/%6/%7").arg(section).arg(f.code).arg(f.oldPath, f.path)
+                         .arg(f.additions).arg(f.deletions).arg(qHash(f.patch));
+    };
+    add(m_stagedChanges, QLatin1Char('s'));
+    add(m_unstagedChanges, QLatin1Char('u'));
+    return parts.join(QLatin1Char('\n'));
+}
+
+void RepositoryView::finishLoad(QList<GitRepository::FileChange> staged, QList<GitRepository::FileChange> unstaged)
+{
+    BATCODE_PROFILE("vista.aplicar_carga", m_repo.workdir());
+    m_loading = false;
+    m_indexStamp = indexStamp();
+    m_stagedChanges = std::move(staged);
+    m_unstagedChanges = std::move(unstaged);
+    m_branchLabel->setText(QStringLiteral("⎇  ") + m_repo.branchName());
     watchRepository();
-    reloadLocations();
-    reloadCommits();
+    // Ramas, etiquetas, stashes e historial (1000 commits y su grafo) solo si cambiaron
+    const QString refs = refsStateKey();
+    const QString content = workingContentKey();
+    if (m_fullReloadNeeded || refs != m_refsKey || m_commits->count() == 0) {
+        m_fullReloadNeeded = false;
+        m_refsKey = refs;
+        m_workingContentKey = content;
+        reloadLocations();
+        reloadCommits();
+    } else if (content != m_workingContentKey) {
+        // Solo se redibuja si algo cambió (si no, ni parpadeos ni vídeos cortados)
+        m_workingContentKey = content;
+        updateWorkingItem();
+        if (m_workingSelected)
+            showWorkingDirectory();
+    }
     updateRemoteButtons();
+    if (m_reloadAgain) {
+        m_reloadAgain = false;
+        QTimer::singleShot(0, this, &RepositoryView::reload);
+    }
+}
+
+void RepositoryView::forceFullReload()
+{
+    m_fullReloadNeeded = true;
+    reload();
+}
+
+// Texto de la fila "cambios actuales" del historial
+void RepositoryView::updateWorkingItem()
+{
+    QListWidgetItem *working = m_commits->count() ? m_commits->item(0) : nullptr;
+    if (!working || working->data(KindRole).toInt() != 0)
+        return;
+    int untracked = 0;
+    for (const auto &f : std::as_const(m_unstagedChanges))
+        if (f.code == QLatin1Char('?'))
+            ++untracked;
+    const int unstaged = int(m_unstagedChanges.size()) - untracked;
+    QStringList parts;
+    if (!m_stagedChanges.isEmpty())
+        parts << tr("%1 preparado(s)").arg(m_stagedChanges.size());
+    if (unstaged > 0)
+        parts << tr("%1 sin preparar").arg(unstaged);
+    if (untracked > 0)
+        parts << tr("%1 sin seguimiento").arg(untracked);
+    working->setData(SummaryRole, parts.isEmpty() ? tr("Sin cambios") : parts.join(QStringLiteral(", ")));
+    working->setData(AuthorRole, parts.isEmpty() ? tr("Directorio de trabajo limpio") : tr("Confirmar cambios"));
 }
 
 void RepositoryView::showEvent(QShowEvent *event)
@@ -968,12 +1113,13 @@ void RepositoryView::showEvent(QShowEvent *event)
 
 void RepositoryView::loadWorkingChanges()
 {
-    m_stagedChanges = m_repo.workingChanges(true);
-    m_unstagedChanges = m_repo.workingChanges(false);
+    BATCODE_PROFILE("vista.cargar_cambios");
+    m_repo.loadWorkingState(&m_stagedChanges, &m_unstagedChanges);
 }
 
 void RepositoryView::reloadLocations()
 {
+    BATCODE_PROFILE("vista.ubicaciones");
     // Recuerda qué grupos y carpetas de ramas estaban expandidos
     QSet<QString> expanded;
     QSet<QString> knownFolders;
@@ -1290,8 +1436,9 @@ void RepositoryView::applyLocationState(QTreeWidgetItem *item, const GitReposito
     item->setToolTip(0, lines.join(QLatin1Char('\n')));
 }
 
-void RepositoryView::reloadCommits()
+void RepositoryView::reloadCommits(bool refreshDetail)
 {
+    BATCODE_PROFILE("vista.historial");
     const bool wasWorking = m_workingSelected;
     const QString selected = m_selectedCommit;
 
@@ -1330,7 +1477,8 @@ void RepositoryView::reloadCommits()
     }
     const QString head = m_repo.headCommitId();
     QListWidgetItem *toSelect = wasWorking ? working : nullptr;
-    const QList<GitRepository::CommitInfo> history = m_repo.log(kMaxCommits, true, m_hiddenRefs);
+    const QList<GitRepository::CommitInfo> history = m_repo.log(m_commitLimit, true, m_hiddenRefs);
+    m_historyComplete = history.size() < m_commitLimit;
 
     // Grafo: los cambios actuales son una fila más cuyo padre es HEAD (línea discontinua)
     QList<CommitGraph::Input> graphInput;
@@ -1363,7 +1511,8 @@ void RepositoryView::reloadCommits()
     m_commits->setCurrentItem(toSelect);
     m_workingSelected = toSelect == working;
     m_selectedCommit = toSelect->data(IdRole).toString();
-    showSelection();
+    if (refreshDetail)
+        showSelection();
 }
 
 void RepositoryView::showSelection()
@@ -1391,6 +1540,16 @@ public:
     }
 
     bool isMaterialized() const { return m_widget; }
+
+    // Saca el diff ya creado para reutilizarlo en la siguiente vista (queda sin padre, oculto)
+    FileDiffWidget *takeWidget()
+    {
+        FileDiffWidget *w = m_widget;
+        m_widget = nullptr;
+        if (w)
+            w->setParent(nullptr);
+        return w;
+    }
 
     FileDiffWidget *materialize()
     {
@@ -1497,8 +1656,24 @@ void RepositoryView::scrollToFile(const QString &key)
 // ---------------------------------------------------------------------------
 void RepositoryView::showWorkingDirectory()
 {
+    BATCODE_PROFILE("vista.mostrar_cambios");
     const Theme::Colors &c = Theme::colors();
     const int scroll = m_detail->verticalScrollBar()->value();
+
+    // Los diffs de archivos que no cambiaron se reutilizan: no se vuelven a crear ni a resaltar,
+    // y conservan si estaban plegados y lo que mostraban sus visores (un vídeo sigue sonando)
+    for (auto it = m_fileSlots.cbegin(); it != m_fileSlots.cend(); ++it) {
+        LazyFileSlot *slot = it.value();
+        if (!slot || !slot->isMaterialized())
+            continue;
+        if (FileDiffWidget *w = slot->takeWidget()) {
+            const QString reuseKey = w->property("batcodeReuseKey").toString();
+            if (reuseKey.isEmpty() || m_reusableDiffs.contains(reuseKey))
+                w->deleteLater();
+            else
+                m_reusableDiffs.insert(reuseKey, w);
+        }
+    }
 
     auto *content = new QWidget;
     auto *layout = new QVBoxLayout(content);
@@ -1631,7 +1806,21 @@ void RepositoryView::showWorkingDirectory()
         for (const auto &f : files) {
             const QString key = id + QLatin1Char(':') + f.path;
             auto build = [this, f, id, key, lazy, hunkActions](QWidget *parent) {
+                const QString reuseKey = lazy ? QString()
+                                              : QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+                                                    .arg(key, QString(f.code), f.oldPath)
+                                                    .arg(qHash(f.patch))
+                                                    .arg(f.additions)
+                                                    .arg(f.deletions)
+                                                    .arg(int(f.binary) * 2 + int(f.truncated));
+                if (!reuseKey.isEmpty()) {
+                    if (QPointer<FileDiffWidget> old = m_reusableDiffs.take(reuseKey)) {
+                        old->setParent(parent);
+                        return old.data();
+                    }
+                }
                 auto *w = new FileDiffWidget(f, parent, hunkActions);
+                w->setProperty("batcodeReuseKey", reuseKey);
                 // Binarios con visor: preparados = HEAD → índice; el resto = índice → disco
                 if (id == QLatin1String("staged"))
                     w->setVersions(m_repo.workdir(), QStringLiteral("HEAD"), QStringLiteral(""));
@@ -1722,11 +1911,19 @@ void RepositoryView::showWorkingDirectory()
     m_fileSlots = fileSlots;
     m_lazySlots = lazySlots;
     queueMaterializeSlots();
-    QTimer::singleShot(0, this, [this, scroll] { m_detail->verticalScrollBar()->setValue(scroll); });
+    QTimer::singleShot(0, this, [this, scroll] {
+        m_detail->verticalScrollBar()->setValue(scroll);
+        // Los que no se reutilizaron (el archivo cambió o ya no está) se borran
+        for (const QPointer<FileDiffWidget> &w : std::as_const(m_reusableDiffs))
+            if (w)
+                w->deleteLater();
+        m_reusableDiffs.clear();
+    });
 }
 
 void RepositoryView::doCommit()
 {
+    BATCODE_PROFILE("vista.hacer_commit");
     QString id;
     const bool ok = m_repo.commit(m_commitDraft, &id);
     report(ok, tr("hacer commit"));
@@ -1743,6 +1940,7 @@ void RepositoryView::doCommit()
 // ---------------------------------------------------------------------------
 void RepositoryView::showCommit(const QString &commitId)
 {
+    BATCODE_PROFILE("vista.mostrar_commit", commitId.left(10));
     const Theme::Colors &c = Theme::colors();
     const GitRepository::CommitDetails d = m_repo.commitDetails(commitId);
     const QList<GitRepository::FileChange> changes = m_repo.commitChanges(commitId);
@@ -3040,6 +3238,12 @@ void RepositoryView::runGit(const QStringList &args, const QString &title, const
         QMessageBox::information(this, tr("Git"), tr("Espera a que termine «%1».").arg(m_runningTitle));
         return;
     }
+    // Una actualización en segundo plano está leyendo (y quizá guardando) el índice: el comando
+    // espera a que termine para no chocar con .git/index.lock
+    if (m_loading) {
+        QTimer::singleShot(100, this, [this, args, title, extraEnv] { runGit(args, title, extraEnv); });
+        return;
+    }
     const QString git = gitExecutable();
     if (git.isEmpty()) {
         QMessageBox::warning(this, tr("Git"),
@@ -3650,9 +3854,73 @@ void RepositoryView::showCommandPalette()
         {QStringLiteral("rebase --continue"), tr("Continúa un rebase después de resolver los conflictos"),
          run({QStringLiteral("rebase"), QStringLiteral("--continue")}), true},
         {QStringLiteral("rebase --abort"), tr("Cancela el rebase en curso"), run({QStringLiteral("rebase"), QStringLiteral("--abort")}), true},
+        {tr("Optimizar repositorio…"),
+         tr("Activa core.fsmonitor y core.untrackedCache: git status mucho más rápido en repositorios grandes"),
+         [this] { optimizeRepository(); }, true},
     };
     auto *palette = new GitCommandPalette(tr("Git"), tr("Buscar un comando…"), items, this);
     palette->popup(this);
+}
+
+// Repositorios grandes: con fsmonitor, git vigila los cambios en lugar de recorrer todo el disco
+// en cada git status; con untrackedCache recuerda las carpetas sin archivos nuevos
+void RepositoryView::optimizeRepository()
+{
+    const bool fsmonitor = m_repo.configValue(QStringLiteral("core.fsmonitor")) == QLatin1String("true");
+    const bool untracked = m_repo.configValue(QStringLiteral("core.untrackedCache")) == QLatin1String("true");
+    if (fsmonitor && untracked) {
+        const auto answer = QMessageBox::question(
+            this, tr("Optimizar repositorio"),
+            tr("«%1» ya está optimizado (core.fsmonitor y core.untrackedCache activados).\n\n"
+               "¿Quieres desactivarlo y volver a la configuración normal?")
+                .arg(m_repo.displayName()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes)
+            runGitChain({{QStringLiteral("config"), QStringLiteral("--unset"), QStringLiteral("core.fsmonitor")},
+                         {QStringLiteral("config"), QStringLiteral("--unset"), QStringLiteral("core.untrackedCache")}});
+        return;
+    }
+
+    // El monitor integrado de git existe desde la 2.37 (Windows y macOS)
+    bool monitorSupported = false;
+    {
+        QProcess git;
+        const QString program = gitExecutable();
+        git.start(program.isEmpty() ? QStringLiteral("git") : program, {QStringLiteral("--version")});
+        if (git.waitForFinished(5000)) {
+            const QRegularExpression re(QStringLiteral("(\\d+)\\.(\\d+)"));
+            const QRegularExpressionMatch m = re.match(QString::fromUtf8(git.readAllStandardOutput()));
+            if (m.hasMatch()) {
+                const int major = m.captured(1).toInt(), minor = m.captured(2).toInt();
+                monitorSupported = major > 2 || (major == 2 && minor >= 37);
+            }
+        }
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+        monitorSupported = false;   // en Linux git no trae monitor integrado
+#endif
+    }
+
+    QString text = tr("Esto cambia la configuración de Git de «%1» (solo de este repositorio):\n\n")
+                       .arg(m_repo.displayName());
+    if (monitorSupported)
+        text += tr("• core.fsmonitor = true: un proceso de git vigila la carpeta y git status no tiene que "
+                   "recorrer todo el disco.\n");
+    text += tr("• core.untrackedCache = true: git recuerda las carpetas sin archivos nuevos.\n\n"
+               "Afecta también a git en la consola y a otros programas. Se puede deshacer desde aquí mismo.");
+    if (!monitorSupported)
+        text += tr("\n\n(Tu versión de git no tiene monitor integrado: actualízala a la 2.37 o posterior para "
+                   "activar también core.fsmonitor.)");
+    if (QMessageBox::question(this, tr("Optimizar repositorio"), text, QMessageBox::Yes | QMessageBox::Cancel,
+                              QMessageBox::Yes)
+        != QMessageBox::Yes)
+        return;
+    QList<QStringList> commands;
+    if (monitorSupported)
+        commands << QStringList{QStringLiteral("config"), QStringLiteral("core.fsmonitor"), QStringLiteral("true")};
+    commands << QStringList{QStringLiteral("config"), QStringLiteral("core.untrackedCache"), QStringLiteral("true")};
+    // Primera pasada: deja el índice al día (lo lento se hace una vez, aquí)
+    commands << QStringList{QStringLiteral("status"), QStringLiteral("--porcelain")};
+    runGitChain(commands);
 }
 
 // ---------------------------------------------------------------------------

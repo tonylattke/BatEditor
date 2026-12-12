@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "Profile.h"
 #include "ChatPanel.h"
 #include "ClaudeCli.h"
 #include "GitRepository.h"
@@ -356,6 +357,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_wordCompletion = settings.value(QStringLiteral("editor/wordCompletion"), true).toBool();
     m_wordIndex = new WordIndex(this);
 
+    Profile::mark(QStringLiteral("ventana.1_ajustes_y_palabras"));
     m_git = new GitWorkspace(this);
     connect(m_git, &GitWorkspace::openFileRequested, this, [this](const QString &p) {
         setMode(ModeSwitch::Editor);
@@ -371,11 +373,13 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_git, &GitWorkspace::repositoriesChanged, this, &MainWindow::updateWindowTitle);
 
+    Profile::mark(QStringLiteral("ventana.2_modo_git"));
     m_pages = new QStackedWidget(this);
     m_pages->addWidget(createEditorPage());
     m_pages->addWidget(m_git);
     setCentralWidget(m_pages);
 
+    Profile::mark(QStringLiteral("ventana.3_pagina_editor"));
     m_positionLabel = new QLabel(this);
     m_indentLabel = new QLabel(this);
     m_languageButton = new QToolButton(this);
@@ -428,6 +432,7 @@ MainWindow::MainWindow(QWidget *parent)
     menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
     connect(m_modeSwitch, &ModeSwitch::modeChanged, this, [this](ModeSwitch::Mode m) { setMode(m); });
 
+    Profile::mark(QStringLiteral("ventana.4_barras"));
     // Servidor MCP compartido por todas las ventanas; cada una se registra con su clave
     BatCodeMcpServer *mcp = BatCodeMcpServer::instance();
     mcp->ensureStarted();
@@ -437,10 +442,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_chatContextTimer->setInterval(200);
     connect(m_chatContextTimer, &QTimer::timeout, this, [this] { m_chat->refreshContext(); });
 
+    Profile::mark(QStringLiteral("ventana.5_servidor_mcp"));
     createMenus();
     syncChatButton();   // el panel puede abrirse ya visible (sesión anterior)
     setGitLogVisible(settings.value(QStringLiteral("git/logVisible"), false).toBool(), false);
 
+    Profile::mark(QStringLiteral("ventana.6_menus"));
     resize(1400, 860);
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
 
@@ -466,6 +473,7 @@ MainWindow::MainWindow(QWidget *parent)
             m_git->refreshCurrent();
     });
 
+    Profile::mark(QStringLiteral("ventana.7_geometria_y_vigilancia"));
     updateWindowTitle();
     updateStatus();
 }
@@ -577,23 +585,29 @@ QWidget *MainWindow::createEditorPage()
 
     // Bloque inferior: todo el equipo (/ en Linux, las unidades en Windows). QFileSystemModel
     // solo lee una carpeta cuando se expande, en segundo plano, y solo vigila las abiertas.
+    Profile::mark(QStringLiteral("ventana.3a_explorador_proyecto"));
     m_systemModel = new QFileSystemModel(this);
     m_systemModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot);
     m_systemModel->setReadOnly(true);
-    m_systemModel->setRootPath(QString());
     m_systemTree = new QTreeView(this);
-    m_systemTree->setModel(m_systemModel);
     m_systemTree->setHeaderHidden(true);
-    m_systemTree->setSortingEnabled(true);
-    m_systemTree->sortByColumn(0, Qt::AscendingOrder);
-    for (int c = 1; c < 4; ++c)
-        m_systemTree->hideColumn(c);
     m_systemTree->setAnimated(false);
     m_systemTree->setIndentation(14);
     m_systemTree->setUniformRowHeights(true);
+    // Leer las unidades del equipo cuesta ~0,3 s (Windows consulta cada una, también las de
+    // red): se hace justo después de mostrar la ventana, no antes
+    QTimer::singleShot(150, this, [this] {
+        BATCODE_PROFILE("ventana.explorador_equipo");
+        m_systemModel->setRootPath(QString());
+        m_systemTree->setModel(m_systemModel);
+        m_systemTree->setSortingEnabled(true);
+        m_systemTree->sortByColumn(0, Qt::AscendingOrder);
+        for (int c = 1; c < 4; ++c)
+            m_systemTree->hideColumn(c);
 #ifndef Q_OS_WIN
-    m_systemTree->expand(m_systemModel->index(QStringLiteral("/")));
+        m_systemTree->expand(m_systemModel->index(QStringLiteral("/")));
 #endif
+    });
     connect(m_systemTree, &QTreeView::activated, this, [this](const QModelIndex &idx) {
         if (!m_systemModel->isDir(idx))
             openFile(m_systemModel->filePath(idx));
@@ -730,7 +744,9 @@ QWidget *MainWindow::createEditorPage()
     areaLayout->addWidget(m_findPanel);
 
     // --- Chat con Claude ---
+    Profile::mark(QStringLiteral("ventana.3b_explorador_equipo_y_pestanas"));
     m_chat = new ChatPanel(this, this);
+    Profile::mark(QStringLiteral("ventana.3c_chat"));
     connect(m_chat, &ChatPanel::terminalCommandRequested, this, &MainWindow::openTerminalWithCommand);
     connect(m_chat, &ChatPanel::closeRequested, this, [this] { setChatVisible(false); });
     connect(m_chat, &ChatPanel::openFolderRequested, this, [this] {
@@ -1004,7 +1020,7 @@ void MainWindow::createMenus()
         setMode(ModeSwitch::Git);
         m_git->promptOpenRepository();
     });
-    addMenuAction(git, tr("Actualizar"), QKeySequence(Qt::Key_F5), this, [this] { m_git->refreshCurrent(); });
+    addMenuAction(git, tr("Actualizar"), QKeySequence(Qt::Key_F5), this, [this] { m_git->refreshCurrent(true); });
     git->addAction(tr("Cerrar repositorio"), this, [this] { m_git->closeCurrent(); });
     m_gitLogAction = git->addAction(tr("Logs de Git"));
     m_gitLogAction->setCheckable(true);
@@ -1101,6 +1117,7 @@ void MainWindow::setGitLogVisible(bool visible, bool remember)
 // ---------------------------------------------------------------------------
 void MainWindow::setMode(ModeSwitch::Mode mode)
 {
+    BATCODE_PROFILE("ventana.cambiar_modo");
     m_modeSwitch->setMode(mode); // sincroniza el interruptor (no reemite si no cambia)
     const bool git = mode == ModeSwitch::Git;
     QWidget *target = git ? static_cast<QWidget *>(m_git) : m_editorSplitter;
@@ -1454,6 +1471,7 @@ void MainWindow::showLanguageMenu()
 
 bool MainWindow::openFile(const QString &path)
 {
+    BATCODE_PROFILE("editor.abrir_archivo", path);
     const QString absolute = QFileInfo(path).absoluteFilePath();
     for (int i = 0; i < m_tabs->count(); ++i) {
         EditorTab *t = tabAt(i);
@@ -1597,6 +1615,7 @@ void MainWindow::expandAllFolders()
 
 void MainWindow::openFolder(const QString &path)
 {
+    BATCODE_PROFILE("editor.abrir_carpeta", path);
     const QString absolute = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     if (!QFileInfo(absolute).isDir())
         return;
@@ -1980,6 +1999,7 @@ void MainWindow::saveSession()
 
 void MainWindow::restoreSession()
 {
+    BATCODE_PROFILE("arranque.restaurar_sesion");
     QSettings settings;
     for (const QString &repo : settings.value(QStringLiteral("session/repositories")).toStringList())
         if (QFileInfo(repo).isDir())
@@ -2957,6 +2977,7 @@ void MainWindow::saveHotExit()
 
 bool MainWindow::restoreHotExit()
 {
+    BATCODE_PROFILE("arranque.restaurar_pestanas");
     const QDir dir(hotExitDir());
     QFile manifest(dir.filePath(QStringLiteral("session.json")));
     if (!manifest.open(QIODevice::ReadOnly))

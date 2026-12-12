@@ -244,6 +244,14 @@ repositorio; también en el clic derecho de su pestaña), «Abrir en el editor»
      modo editor. Sin preparar: índice → disco; preparados: `HEAD` → índice; en un commit: su
      padre → el commit. Cada versión se extrae con `git cat-file --filters` a una carpeta
      temporal (aplica LFS); si el archivo es nuevo o se borró, ese lado lo indica.
+   - **Rendimiento en repositorios grandes**: el estado se calcula en segundo plano con un solo
+     `git status` (junto a la rama aparece «actualizando…»); libgit2 solo genera los diffs de los
+     archivos cambiados y nunca los de binarios o LFS. Ramas e historial solo se recargan si
+     cambian las refs (`F5` o ⟳ recargan todo), el historial se carga por partes (200 commits y
+     500 más al llegar al final) y los diffs de archivos sin cambios se reutilizan.
+     **⋯ › Optimizar repositorio…** activa, previa confirmación, `core.fsmonitor` (git ≥ 2.37) y
+     `core.untrackedCache` en ese repositorio para que `git status` no recorra todo el disco.
+     Los tiempos de cada paso se guardan en `batcode-profile.log`, junto al ejecutable.
    - Con **muchos archivos** (más de 40 en una sección o en un commit) los diffs empiezan plegados
      y se crean al desplazarse hasta ellos, así que miles de cambios no bloquean la interfaz.
      En ese caso los renombrados solo se detectan si el contenido es idéntico (como hace Git):

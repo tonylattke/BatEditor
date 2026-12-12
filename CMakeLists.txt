@@ -83,6 +83,7 @@ set(BATCODE_SOURCES
     src/WordIndex.h            src/WordIndex.cpp
     src/SingleInstance.h       src/SingleInstance.cpp
     src/ShellIntegration.h     src/ShellIntegration.cpp
+    src/Profile.h              src/Profile.cpp
     src/FbxLoader.h            src/FbxLoader.cpp
     src/ImageDecoders.h        src/ImageDecoders.cpp
     src/FileViewer.h           src/FileViewer.cpp

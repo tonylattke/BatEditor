@@ -232,10 +232,14 @@ void GitWorkspace::switchRepository(int step)
     m_tabs->currentWidget()->setFocus();
 }
 
-void GitWorkspace::refreshCurrent()
+void GitWorkspace::refreshCurrent(bool full)
 {
-    if (RepositoryView *v = viewAt(m_tabs->currentIndex()))
-        v->reload();
+    if (RepositoryView *v = viewAt(m_tabs->currentIndex())) {
+        if (full)
+            v->forceFullReload();
+        else
+            v->reload();
+    }
 }
 
 void GitWorkspace::refreshRepositoryContaining(const QString &filePath)

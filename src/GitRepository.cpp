@@ -1,5 +1,7 @@
 #include "GitRepository.h"
 
+#include "Profile.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -8,6 +10,9 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSet>
+#include <QMutex>
+#include <QRecursiveMutex>
+#include <cstring>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 
@@ -200,9 +205,15 @@ QChar porcelainCode(char c)
 bool cliStatus(const QString &workdir, QList<GitRepository::StatusEntry> *staged,
                QList<GitRepository::StatusEntry> *unstaged, bool ignoreSubmodules, QString *error)
 {
-    QStringList args{QStringLiteral("--no-optional-locks"), QStringLiteral("status"),
-                     QStringLiteral("--porcelain=v2"), QStringLiteral("-z"),
-                     QStringLiteral("--untracked-files=all")};
+    BATCODE_PROFILE("git.status_cli", workdir);
+    // Sin --no-optional-locks: git guarda en el índice la fecha y el tamaño de lo que ya
+    // comprobó y la próxima vez no vuelve a leer los binarios. Los estados en segundo plano
+    // (submódulos, worktrees) no escriben, para no chocar con la vista principal.
+    QStringList args;
+    if (ignoreSubmodules)
+        args << QStringLiteral("--no-optional-locks");
+    args << QStringLiteral("status") << QStringLiteral("--porcelain=v2") << QStringLiteral("-z")
+         << QStringLiteral("--untracked-files=all");
     if (ignoreSubmodules)
         args << QStringLiteral("--ignore-submodules=all");
     QByteArray out;
@@ -232,14 +243,15 @@ bool cliStatus(const QString &workdir, QList<GitRepository::StatusEntry> *staged
             const char x = r.at(2);
             const char y = r.size() > 3 ? r.at(3) : '.';
             const QString path = QString::fromUtf8(fieldFrom(kind == '1' ? 8 : 9));
-            if (kind == '2')
-                ++i;   // el siguiente registro es la ruta original del renombrado
+            QString oldPath;
+            if (kind == '2' && i + 1 < records.size())
+                oldPath = QString::fromUtf8(records.at(++i));   // ruta original del renombrado
             if (path.isEmpty())
                 continue;
             if (x != '.')
-                staged->append({path, porcelainCode(x)});
+                staged->append({path, porcelainCode(x), oldPath});
             if (y != '.')
-                unstaged->append({path, porcelainCode(y)});
+                unstaged->append({path, porcelainCode(y), QString()});
         } else if (kind == 'u') {
             const QString path = QString::fromUtf8(fieldFrom(10));
             if (!path.isEmpty())
@@ -624,6 +636,7 @@ QString GitRepository::commitDiff(const QString &commitId) const
 
 QList<GitRepository::CommitInfo> GitRepository::log(int maxCount, bool allRefs, const QSet<QString> &hiddenRefs) const
 {
+    BATCODE_PROFILE("git.historial");
     QList<CommitInfo> result;
     if (!m_repo)
         return result;
@@ -746,8 +759,39 @@ int collectSubmodule(git_submodule *sm, const char *name, void *payload)
 }
 
 // Convierte un git_diff en una lista de cambios por archivo con estadísticas y parche.
-QList<GitRepository::FileChange> diffToChanges(git_diff *diff)
+// Binarios conocidos por la extensión: no se genera su parche (libgit2 leería el archivo
+// entero, a veces cientos de MB, solo para descubrir que es binario)
+bool isKnownBinaryPath(const char *path)
 {
+    static const QSet<QByteArray> suffixes = {
+        "uasset", "umap", "ubulk", "uexp", "upk", "pak", "utoc", "ucas", "png", "jpg", "jpeg", "bmp", "gif",
+        "tga", "dds", "exr", "hdr", "psd", "psb", "tif", "tiff", "webp", "ico", "icns", "fbx", "blend", "max",
+        "ma", "mb", "abc", "glb", "3ds", "mp4", "mkv", "mov", "avi", "wmv", "webm", "flv", "m4v", "mp3", "wav",
+        "ogg", "opus", "flac", "m4a", "aac", "wma", "aif", "aiff", "bank", "pdf", "zip", "7z", "rar", "gz",
+        "tgz", "bz2", "xz", "exe", "dll", "lib", "pdb", "so", "a", "dylib", "obj", "o", "ttf", "otf", "woff",
+        "woff2", "bin", "dat", "db", "sqlite", "jar", "class", "pyc", "iso", "msi", "spv",
+    };
+    const char *dot = std::strrchr(path, '.');
+    const char *slash = std::strrchr(path, '/');
+    if (!dot || (slash && dot < slash))
+        return false;
+    return suffixes.contains(QByteArray(dot + 1).toLower());
+}
+
+// Archivos con filter=lfs en .gitattributes: en el repositorio solo hay un puntero
+bool isLfsPath(git_repository *repo, const char *path)
+{
+    if (!repo)
+        return false;
+    const char *value = nullptr;
+    if (git_attr_get(&value, repo, GIT_ATTR_CHECK_FILE_THEN_INDEX, path, "filter") != 0 || !value)
+        return false;
+    return GIT_ATTR_IS_TRUE(value) ? false : std::strcmp(value, "lfs") == 0;
+}
+
+QList<GitRepository::FileChange> diffToChanges(git_diff *diff, git_repository *repo = nullptr)
+{
+    BATCODE_PROFILE("git.diff_a_cambios");
     constexpr int kMaxFiles = 500;
     constexpr int kMaxPatchLines = 4000;
     // Por encima de tantos añadidos + borrados, comparar contenidos cuesta segundos
@@ -776,7 +820,10 @@ QList<GitRepository::FileChange> diffToChanges(git_diff *diff)
         fc.code = deltaCode(delta->status);
         fc.binary = delta->flags & GIT_DIFF_FLAG_BINARY;
 
-        if (int(i) < kMaxFiles) {
+        const char *pathForType = delta->new_file.path ? delta->new_file.path : delta->old_file.path;
+        if (pathForType && (isKnownBinaryPath(pathForType) || isLfsPath(repo, pathForType))) {
+            fc.binary = true;   // sin parche: se compara con los visores
+        } else if (int(i) < kMaxFiles) {
             git_patch *patch = nullptr;
             if (git_patch_from_diff(&patch, diff, i) == 0 && patch) {
                 size_t ctx = 0, add = 0, del = 0;
@@ -987,6 +1034,7 @@ GitRepository::Locations GitRepository::locations() const
 
 QHash<QString, QStringList> GitRepository::refLabels() const
 {
+    BATCODE_PROFILE("git.etiquetas_refs");
     QHash<QString, QStringList> labels;
     const Locations loc = locations();
     for (const RefInfo &b : loc.branches)
@@ -1038,6 +1086,7 @@ GitRepository::CommitDetails GitRepository::commitDetails(const QString &commitI
 
 QList<GitRepository::FileChange> GitRepository::commitChanges(const QString &commitId) const
 {
+    BATCODE_PROFILE("git.cambios_commit");
     if (!m_repo)
         return {};
     git_oid oid;
@@ -1068,50 +1117,50 @@ QList<GitRepository::FileChange> GitRepository::commitChanges(const QString &com
     if (!check(git_diff_tree_to_tree(&dRaw, m_repo, parentTree.get(), tree.get(), &opts), "diff"))
         return {};
     DiffPtr diff(dRaw);
-    return diffToChanges(diff.get());
+    return diffToChanges(diff.get(), m_repo);
 }
 
 QList<GitRepository::FileChange> GitRepository::workingChanges(bool staged) const
 {
     if (!m_repo)
         return {};
+    BATCODE_PROFILE(staged ? "git.cambios_preparados" : "git.cambios_sin_preparar", m_workdir);
     git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
     git_diff *raw = nullptr;
-    if (staged) {
-        TreePtr headTree;
-        git_object *obj = nullptr;
-        if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
-            headTree.reset(reinterpret_cast<git_tree *>(obj));
-        git_index *idxRaw = nullptr;
-        if (!freshIndex(&idxRaw))
-            return {};
-        IndexPtr index(idxRaw);
-        if (!check(git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts), "diff"))
-            return {};
-    } else {
-        opts.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_SHOW_UNTRACKED_CONTENT
-            | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
-        if (!check(git_diff_index_to_workdir(&raw, m_repo, nullptr, &opts), "diff"))
-            return {};
-    }
-    DiffPtr diff(raw);
-    QList<FileChange> changes = diffToChanges(diff.get());
 
-    // Con Git LFS la lista de archivos la decide el git del sistema; libgit2 solo
-    // aporta el detalle (líneas, parche) de los que también ve cambiados.
+    // Con Git LFS la lista la decide el git del sistema (aplica el filtro). Se pregunta primero
+    // y libgit2 solo mira esos archivos, en lugar de recorrer (y releer) todo el árbol.
     if (!staged && usesGitLfs(m_workdir)) {
         QList<StatusEntry> cliStaged, cliUnstaged;
         if (cliStatus(m_workdir, &cliStaged, &cliUnstaged, false, &m_lastError)) {
+            if (cliUnstaged.isEmpty())
+                return {};
+            QStringList paths;
+            paths.reserve(cliUnstaged.size());
+            for (const StatusEntry &e : std::as_const(cliUnstaged))
+                paths << e.path;
+            PathSpec spec(paths);
+            opts.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_SHOW_UNTRACKED_CONTENT
+                | GIT_DIFF_RECURSE_UNTRACKED_DIRS | GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+            opts.pathspec = *spec.get();
+            QList<FileChange> changes;
+            {
+                BATCODE_PROFILE("git.diff_disco_lfs");
+                if (git_diff_index_to_workdir(&raw, m_repo, nullptr, &opts) == 0) {
+                    DiffPtr diff(raw);
+                    changes = diffToChanges(diff.get(), m_repo);
+                }
+            }
             QHash<QString, int> byPath;
             for (int i = 0; i < changes.size(); ++i)
                 byPath.insert(changes.at(i).path, i);
             QList<FileChange> merged;
             merged.reserve(cliUnstaged.size());
-            for (const StatusEntry &e : cliUnstaged) {
+            for (const StatusEntry &e : std::as_const(cliUnstaged)) {
                 const auto it = byPath.constFind(e.path);
                 if (it != byPath.constEnd()) {
                     merged.append(changes.at(*it));
-                    if (e.code == QLatin1Char('U'))
+                    if (e.code == QLatin1Char('U') || e.code == QLatin1Char('D'))
                         merged.last().code = e.code;
                 } else {
                     FileChange c;
@@ -1124,11 +1173,166 @@ QList<GitRepository::FileChange> GitRepository::workingChanges(bool staged) cons
             return merged;
         }
     }
-    return changes;
+
+    if (staged) {
+        TreePtr headTree;
+        git_object *obj = nullptr;
+        if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
+            headTree.reset(reinterpret_cast<git_tree *>(obj));
+        git_index *idxRaw = nullptr;
+        if (!freshIndex(&idxRaw))
+            return {};
+        IndexPtr index(idxRaw);
+        if (!check(git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts), "diff"))
+            return {};
+    } else {
+        // UPDATE_INDEX: guarda en el índice lo comprobado y la próxima vez no se relee
+        opts.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_SHOW_UNTRACKED_CONTENT
+            | GIT_DIFF_RECURSE_UNTRACKED_DIRS | GIT_DIFF_UPDATE_INDEX;
+        if (!check(git_diff_index_to_workdir(&raw, m_repo, nullptr, &opts), "diff"))
+            return {};
+    }
+    DiffPtr diff(raw);
+    return diffToChanges(diff.get(), m_repo);
+}
+
+QRecursiveMutex *GitRepository::repositoryLock(const QString &workdir)
+{
+    static QMutex registryMutex;
+    static QHash<QString, QRecursiveMutex *> registry;   // uno por repositorio, vive hasta el final
+    const QMutexLocker lock(&registryMutex);
+    const QString key = QDir::cleanPath(workdir).toLower();
+    QRecursiveMutex *&mutex = registry[key];
+    if (!mutex)
+        mutex = new QRecursiveMutex;
+    return mutex;
+}
+
+bool GitRepository::loadWorkingState(QList<FileChange> *staged, QList<FileChange> *unstaged) const
+{
+    staged->clear();
+    unstaged->clear();
+    if (!m_repo)
+        return false;
+    BATCODE_PROFILE("git.cargar_estado", m_workdir);
+    const QMutexLocker lock(repositoryLock(m_workdir));
+
+    // Un solo "git status" (usa la caché de árboles del índice y aplica LFS) dice qué cambió;
+    // libgit2 solo calcula los parches de esos archivos, sin recorrer todo el árbol
+    QList<StatusEntry> cliStaged, cliUnstaged;
+    if (gitExecutable().isEmpty() || !cliStatus(m_workdir, &cliStaged, &cliUnstaged, false, &m_lastError)) {
+        *staged = workingChanges(true);
+        *unstaged = workingChanges(false);
+        return true;
+    }
+
+    auto merge = [](const QList<StatusEntry> &entries, QList<FileChange> details, bool useCliCode) {
+        QHash<QString, int> byPath;
+        for (int i = 0; i < details.size(); ++i)
+            byPath.insert(details.at(i).path, i);
+        QList<FileChange> merged;
+        merged.reserve(entries.size());
+        for (const StatusEntry &e : entries) {
+            const auto it = byPath.constFind(e.path);
+            if (it != byPath.constEnd()) {
+                merged.append(details.at(*it));
+                if (useCliCode || e.code == QLatin1Char('U'))
+                    merged.last().code = e.code;
+            } else {
+                FileChange c;
+                c.path = e.path;
+                c.oldPath = e.oldPath;
+                c.code = e.code;
+                c.binary = true;   // sin detalle (p. ej. contenido gestionado por LFS)
+                merged.append(c);
+            }
+        }
+        return merged;
+    };
+
+    if (!cliStaged.isEmpty()) {
+        BATCODE_PROFILE("git.parches_preparados");
+        QStringList paths;
+        for (const StatusEntry &e : std::as_const(cliStaged)) {
+            paths << e.path;
+            if (!e.oldPath.isEmpty())
+                paths << e.oldPath;   // para que libgit2 vea el renombrado
+        }
+        PathSpec spec(paths);
+        git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+        opts.flags = GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+        opts.pathspec = *spec.get();
+        TreePtr headTree;
+        git_object *obj = nullptr;
+        if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
+            headTree.reset(reinterpret_cast<git_tree *>(obj));
+        QList<FileChange> details;
+        git_index *idxRaw = nullptr;
+        if (freshIndex(&idxRaw)) {
+            IndexPtr index(idxRaw);
+            git_diff *raw = nullptr;
+            if (git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts) == 0) {
+                DiffPtr diff(raw);
+                details = diffToChanges(diff.get(), m_repo);
+            }
+        }
+        *staged = merge(cliStaged, details, false);
+    }
+
+    if (!cliUnstaged.isEmpty()) {
+        BATCODE_PROFILE("git.parches_sin_preparar");
+        QStringList paths;
+        for (const StatusEntry &e : std::as_const(cliUnstaged))
+            paths << e.path;
+        PathSpec spec(paths);
+        git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+        opts.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_SHOW_UNTRACKED_CONTENT
+            | GIT_DIFF_RECURSE_UNTRACKED_DIRS | GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+        opts.pathspec = *spec.get();
+        QList<FileChange> details;
+        git_diff *raw = nullptr;
+        if (git_diff_index_to_workdir(&raw, m_repo, nullptr, &opts) == 0) {
+            DiffPtr diff(raw);
+            details = diffToChanges(diff.get(), m_repo);
+        }
+        *unstaged = merge(cliUnstaged, details, false);
+    }
+    return true;
+}
+
+QString GitRepository::stagedSignature() const
+{
+    // Lo preparado (HEAD → índice) sin parches ni renombrados: comparar árbol e índice no lee
+    // ningún archivo del disco, así que vale para decidir si hace falta recargar
+    if (!m_repo)
+        return {};
+    BATCODE_PROFILE("git.firma_preparados");
+    TreePtr headTree;
+    git_object *obj = nullptr;
+    if (git_revparse_single(&obj, m_repo, "HEAD^{tree}") == 0)
+        headTree.reset(reinterpret_cast<git_tree *>(obj));
+    git_index *idxRaw = nullptr;
+    if (!freshIndex(&idxRaw))
+        return {};
+    IndexPtr index(idxRaw);
+    git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+    git_diff *raw = nullptr;
+    if (git_diff_tree_to_index(&raw, m_repo, headTree.get(), index.get(), &opts) != 0)
+        return {};
+    DiffPtr diff(raw);
+    QString signature;
+    for (size_t i = 0, n = git_diff_num_deltas(diff.get()); i < n; ++i) {
+        const git_diff_delta *d = git_diff_get_delta(diff.get(), i);
+        signature += QString(deltaCode(d->status)) + QString::fromUtf8(d->new_file.path) + QLatin1Char(':')
+            + QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(d->new_file.id.id), 8).toHex())
+            + QLatin1Char('\n');
+    }
+    return signature;
 }
 
 bool GitRepository::checkoutBranch(const QString &branchName)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo)
         return false;
     git_reference *raw = nullptr;
@@ -1151,11 +1355,14 @@ bool GitRepository::checkoutBranch(const QString &branchName)
 
 bool GitRepository::stage(const QString &path)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     return stagePaths({path});
 }
 
 bool GitRepository::stagePaths(const QStringList &paths)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
+    BATCODE_PROFILE("git.preparar");
     if (!m_repo || paths.isEmpty())
         return false;
     // Con Git LFS hay que pasar por el filtro "clean" (guarda el puntero, no el binario)
@@ -1184,6 +1391,7 @@ bool GitRepository::stagePaths(const QStringList &paths)
 
 bool GitRepository::stageAll()
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     QStringList paths;
     for (const StatusEntry &e : status().unstaged)
         paths << e.path;
@@ -1192,6 +1400,7 @@ bool GitRepository::stageAll()
 
 bool GitRepository::unstagePaths(const QStringList &paths)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo || paths.isEmpty())
         return false;
     PathSpec spec(paths);
@@ -1206,11 +1415,13 @@ bool GitRepository::unstagePaths(const QStringList &paths)
 
 bool GitRepository::unstage(const QString &path)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     return unstagePaths({path});
 }
 
 bool GitRepository::unstageAll()
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     QStringList paths;
     for (const StatusEntry &e : status().staged)
         paths << e.path;
@@ -1219,6 +1430,7 @@ bool GitRepository::unstageAll()
 
 bool GitRepository::discard(const QString &path)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo)
         return false;
     // Con Git LFS, git checkout aplica el filtro "smudge" (escribe el binario, no el puntero)
@@ -1277,6 +1489,7 @@ QString unifiedHunkPatch(const GitRepository::FileChange &c, const QString &hunk
 
 bool GitRepository::applyHunk(const FileChange &file, const QString &hunk, bool toIndex, bool reverse)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo || hunk.trimmed().isEmpty())
         return false;
     const QString git = gitExecutable();
@@ -1323,6 +1536,7 @@ bool GitRepository::applyHunk(const FileChange &file, const QString &hunk, bool 
 
 bool GitRepository::resolveConflicts(const QStringList &paths, bool theirs)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo || paths.isEmpty())
         return false;
     if (gitExecutable().isEmpty()) {
@@ -1367,6 +1581,7 @@ bool GitRepository::resolveConflicts(const QStringList &paths, bool theirs)
 
 bool GitRepository::restartMerge(const QStringList &paths)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo || paths.isEmpty())
         return false;
     const bool ok = runGitOnPaths(m_workdir, {QStringLiteral("--literal-pathspecs"), QStringLiteral("checkout"),
@@ -1378,6 +1593,7 @@ bool GitRepository::restartMerge(const QStringList &paths)
 
 bool GitRepository::markUnresolved(const QStringList &paths)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo || paths.isEmpty())
         return false;
     const bool ok = runGitOnPaths(m_workdir, {QStringLiteral("update-index"), QStringLiteral("--unresolve")},
@@ -1402,6 +1618,7 @@ QString GitRepository::configValue(const QString &key) const
 
 bool GitRepository::discardAll()
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
     if (!m_repo)
         return false;
     if (usesGitLfs(m_workdir) && !gitExecutable().isEmpty()) {
@@ -1422,6 +1639,8 @@ bool GitRepository::discardAll()
 
 bool GitRepository::commit(const QString &message, QString *newCommitId)
 {
+    const QMutexLocker writeLock(repositoryLock(m_workdir));   // no a la vez que una carga en segundo plano
+    BATCODE_PROFILE("git.commit");
     if (!m_repo)
         return false;
     if (message.trimmed().isEmpty()) {

@@ -9,6 +9,7 @@
 #include <QStringList>
 
 class QObject;
+class QRecursiveMutex;
 class QProcess;
 struct git_repository;
 struct git_index;
@@ -20,6 +21,7 @@ public:
     struct StatusEntry {
         QString path;       // relativo a la raíz del repositorio, con '/'
         QChar code;         // 'A' nuevo, 'M' modificado, 'D' borrado, 'R' renombrado, 'T' tipo, '?' sin seguimiento, 'U' conflicto
+        QString oldPath;    // renombrados: ruta anterior
     };
     struct Status {
         QList<StatusEntry> staged;
@@ -136,6 +138,13 @@ public:
     CommitDetails commitDetails(const QString &commitId) const;
     QList<FileChange> commitChanges(const QString &commitId) const;
     QList<FileChange> workingChanges(bool staged) const;
+    // Huella barata de lo preparado (sin parches ni leer el disco) para saber si recargar
+    QString stagedSignature() const;
+    // Cambios preparados y sin preparar con un solo "git status" (más parches de libgit2 solo de
+    // esos archivos). Pensado para un hilo aparte, con su propio GitRepository.
+    bool loadWorkingState(QList<FileChange> *staged, QList<FileChange> *unstaged) const;
+    // Cerrojo por repositorio: las escrituras (preparar, commit…) esperan a la carga en curso
+    static QRecursiveMutex *repositoryLock(const QString &workdir);
     QString resolveCommit(const QString &revspec) const;
     QList<CommitInfo> fileHistory(const QString &path, int maxCount = 500) const;
     QList<BlameLine> blame(const QString &path) const;   // usa el contenido actual del archivo

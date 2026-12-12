@@ -29,7 +29,8 @@ public:
     bool isLogVisible() const { return m_logVisible; }
 
 public Q_SLOTS:
-    void refreshCurrent();
+    // full: también ramas e historial aunque no hayan cambiado (F5, botón Actualizar)
+    void refreshCurrent(bool full = false);
     void refreshRepositoryContaining(const QString &filePath);
     void promptOpenRepository();
     void showHome();   // abrir, crear o clonar un repositorio

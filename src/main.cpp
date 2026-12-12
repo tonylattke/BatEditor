@@ -1,5 +1,6 @@
 #include "I18n.h"
 #include "MainWindow.h"
+#include "Profile.h"
 #include "RebaseHelper.h"
 #include "ShellIntegration.h"
 #include "SingleInstance.h"
@@ -8,9 +9,11 @@
 #include <QApplication>
 #include <QIcon>
 #include <QCommandLineParser>
+#include <QTimer>
 
 int main(int argc, char *argv[])
 {
+    Profile::start();
     // git invoca a BatCode como editor durante los rebases del menú de commits
     const int helperResult = RebaseHelper::run(argc, argv);
     if (helperResult >= 0)
@@ -46,7 +49,9 @@ int main(int argc, char *argv[])
 
     Theme::apply(app);
 
+    Profile::mark(QStringLiteral("arranque.antes_de_la_ventana"));
     MainWindow window;
+    Profile::mark(QStringLiteral("arranque.ventana_creada"));
     // La ventana se muestra antes de abrir nada: si una ruta falla, el aviso
     // aparece sobre ella en lugar de quedar como un diálogo suelto
     window.show();
@@ -64,6 +69,9 @@ int main(int argc, char *argv[])
         window.restoreSession();
     else
         window.openPaths(paths);
+    Profile::mark(QStringLiteral("arranque.sesion_restaurada"));
+    // Primera vuelta del bucle de eventos: la ventana ya responde
+    QTimer::singleShot(0, &window, [] { Profile::mark(QStringLiteral("arranque.lista")); });
 
     return app.exec();
 }
